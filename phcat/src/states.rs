@@ -142,6 +142,8 @@ struct PlaceRec {
     pop: u64,
     lat: f32,
     lon: f32,
+    sov_a3: String,
+    iso_a2: String,
 }
 
 fn load_places() -> Vec<PlaceRec> {
@@ -162,6 +164,8 @@ fn load_places() -> Vec<PlaceRec> {
             pop: p["POP2020"].as_u64().unwrap_or(0),
             lat: p["LATITUDE"].as_f64().unwrap_or(0.0) as f32,
             lon: p["LONGITUDE"].as_f64().unwrap_or(0.0) as f32,
+            sov_a3: p["SOV_A3"].as_str().unwrap_or("").to_string(),
+            iso_a2: p["ISO_A2"].as_str().unwrap_or("").to_string(),
         });
     }
     out
@@ -187,12 +191,14 @@ pub fn build_states() -> States {
     let polys = load_country_polys();
     let places = load_places();
 
-    // Group places by country name (ADM0NAME) -> by ADM1NAME.
-    // country name -> adm1 -> Vec<PlaceRec>
-    let mut places_by_country: HashMap<String, HashMap<String, Vec<PlaceRec>>> = HashMap::new();
+    // Group places by ISO3 (SOV_A3) -> by ADM1NAME.
+    // This handles name mismatches (e.g. "Congo (Kinshasa)" vs
+    // "Democratic Republic of the Congo" — both have SOV_A3=COD).
+    let mut places_by_iso3: HashMap<String, HashMap<String, Vec<PlaceRec>>> = HashMap::new();
     for p in places {
-        places_by_country
-            .entry(p.adm0.clone())
+        if p.sov_a3.is_empty() { continue; }
+        places_by_iso3
+            .entry(p.sov_a3.clone())
             .or_default()
             .entry(p.adm1.clone())
             .or_default()
@@ -211,8 +217,8 @@ pub fn build_states() -> States {
         let country_hue = (idx as f32 * GOLDEN_ANGLE) % 360.0;
         let country_color = hsv_to_rgb(country_hue, 0.55, 0.85);
 
-        // Find this country's subdivisions.
-        let adm1_map = places_by_country.get(&poly.name);
+        // Find this country's subdivisions by ISO3 code.
+        let adm1_map = places_by_iso3.get(&poly.iso_a3);
         let mut country_state_ids: Vec<String> = Vec::new();
 
         if let Some(adm1_map) = adm1_map {
@@ -284,7 +290,7 @@ pub fn build_states() -> States {
                 let display = if seed.pop as f32 > pop as f32 * 0.5 {
                     seed.name_en.clone()
                 } else {
-                    format!("{} {}", adm1, poly.name)
+                    adm1.clone()
                 };
 
                 let st = State {
@@ -430,7 +436,7 @@ pub fn build_states() -> States {
     // 1) Rasterize a land mask from all land rings (ocean = u32::MAX).
     // 2) Rasterize a country map (which country each land pixel belongs to).
     // 3) For each land pixel, find nearest state seed *within its country*.
-    let map_scale = 4usize;
+    let map_scale = 2usize;
     let map_w = TEX_W as usize / map_scale;
     let map_h = TEX_H as usize / map_scale;
     let mut state_map = vec![u32::MAX; map_w * map_h];
