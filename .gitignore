@@ -2,3 +2,4 @@
 /phcat_save.json
 *.Zone.Identifier
 /.agent-teams/
+/phcat_debug.log

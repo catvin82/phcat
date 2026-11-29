@@ -9,9 +9,10 @@ use std::sync::OnceLock;
 
 const LAND_JSON: &str = include_str!("../assets/land.json");
 
-/// Equirectangular world texture: 8192×4096 (lon -180..180, lat 90..-90).
-pub const TEX_W: u32 = 8192;
-pub const TEX_H: u32 = 4096;
+/// Equirectangular world texture: 4096×2048 (lon -180..180, lat 90..-90).
+/// 32MB — sharp enough for country-level detail, 4× lighter than 8K.
+pub const TEX_W: u32 = 4096;
+pub const TEX_H: u32 = 2048;
 
 type Ring = Vec<(f32, f32)>;
 
