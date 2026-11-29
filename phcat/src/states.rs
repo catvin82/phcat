@@ -217,6 +217,21 @@ fn load_places() -> Vec<PlaceRec> {
     out
 }
 
+/// Cardinal direction from a reference centroid to a point.
+fn direction_from(lon: f32, lat: f32, c_lon: f32, c_lat: f32) -> &'static str {
+    let dx = lon - c_lon;
+    let dy = lat - c_lat;
+    if dy > 0.0 && dy.abs() > dx.abs() {
+        "North"
+    } else if dy < 0.0 && (-dy) > dx.abs() {
+        "South"
+    } else if dx > 0.0 {
+        "East"
+    } else {
+        "West"
+    }
+}
+
 fn point_in_ring(lon: f32, lat: f32, ring: &[(f32, f32)]) -> bool {
     let mut inside = false;
     let n = ring.len();
@@ -234,6 +249,12 @@ fn point_in_ring(lon: f32, lat: f32, ring: &[(f32, f32)]) -> bool {
 }
 
 pub fn build_states() -> States {
+    build_states_impl(false)
+}
+
+/// Build states; `debug` enables the (expensive) per-pixel region map that
+/// only the debug overlay needs. Non-debug runs skip it for fast startup.
+pub fn build_states_impl(debug: bool) -> States {
     let polys = load_country_polys();
     let places = load_places();
 
@@ -687,7 +708,6 @@ pub fn build_states() -> States {
             if members.is_empty() { continue; }
             let region_id = format!("region_{}", region_idx);
             region_idx += 1;
-            let seed_state = &states[&cstate_ids[seeds[g]]];
             let pop: u64 = members.iter()
                 .map(|&i| states[&cstate_ids[i]].population).sum();
             let cnt = members.len() as f32;
@@ -698,7 +718,10 @@ pub fn build_states() -> States {
             let jitter = (g as f32 * 11.0) % 40.0 - 20.0;
             let base_hue = (c.color[0].atan2(c.color[2]).to_degrees() + jitter).rem_euclid(360.0);
             let color = hsv_to_rgb(base_hue, 0.5, 0.8);
-            let display = format!("{} {}", seed_state.display, c.display);
+            // Region name = "<Direction> <Country>" based on region centroid
+            // vs country centroid.
+            let dir = direction_from(clon, clat, c.centroid_lon, c.centroid_lat);
+            let display = format!("{} {}", dir, c.display);
             let state_ids: Vec<String> = members.iter()
                 .map(|&i| cstate_ids[i].clone()).collect();
             regions.insert(region_id.clone(), Region {
@@ -716,11 +739,17 @@ pub fn build_states() -> States {
     }
 
     // Build per-pixel region map at half the state-map resolution (cheaper;
-    // regions are coarse groupings so don't need full res).
+    // regions are coarse groupings so don't need full res). Skipped entirely
+    // in non-debug runs since only the debug overlay uses it.
     let rmap_scale = 2usize;
-    let rmap_w = map_w / rmap_scale;
-    let rmap_h = map_h / rmap_scale;
-    let mut region_map = vec![u32::MAX; rmap_w * rmap_h];
+    let rmap_w = if debug { map_w / rmap_scale } else { 0 };
+    let rmap_h = if debug { map_h / rmap_scale } else { 0 };
+    let mut region_map: Vec<u32> = if debug {
+        vec![u32::MAX; rmap_w * rmap_h]
+    } else {
+        Vec::new()
+    };
+    if debug {
     let region_index: HashMap<&str, u32> = region_list.iter().enumerate()
         .map(|(i, s)| (s.as_str(), i as u32)).collect();
     let mut rseeds: Vec<(u32, f32, f32, u32)> = Vec::new();
@@ -803,6 +832,7 @@ pub fn build_states() -> States {
             region_map[py * rmap_w + px] = best_ri;
         }
     }
+    } // end if debug
 
     States { states, countries, regions, region_list, region_map, rmap_w, rmap_h, state_map, map_w, map_h, state_list }
 }
@@ -862,7 +892,10 @@ fn scanline_fill_bool(mask: &mut [bool], w: usize, h: usize, pts: &[(f32, f32)])
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct StateRes(pub States);
 impl Default for StateRes {
-    fn default() -> Self { Self(build_states()) }
+    fn default() -> Self {
+        let debug = std::env::args().any(|a| a == "--debug");
+        Self(build_states_impl(debug))
+    }
 }
 
 #[cfg(test)]

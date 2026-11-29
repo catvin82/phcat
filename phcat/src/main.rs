@@ -354,7 +354,7 @@ fn debug_overlay_system(
 /// A small starting scenario so the polity list is not empty on first launch.
 fn demo_world() -> WorldState {
     let mut w = WorldState::new(0);
-    w.date = "Spring 1444".to_string();
+    w.date = "Spring 2020".to_string();
 
     let france = PolityId("polity_france".into());
     let england = PolityId("polity_england".into());
