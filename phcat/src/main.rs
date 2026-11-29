@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
-use bevy::input::mouse::MouseWheel;
+use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
     load_world, run_turn, save_world, Ai, GameEvent, Outcome, Polity, PolityId, Relation, StubAi,
     ToolResult, WorldState,
@@ -33,6 +33,8 @@ macro_rules! debug_log {
 
 mod ui_support;
 mod worldmap;
+mod states;
+mod overlay;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -45,6 +47,10 @@ struct AiRes(Box<dyn Ai>);
 /// Resource tracking which event in the log is currently selected for detail.
 #[derive(Resource, Default)]
 struct SelectedEvent(Option<usize>);
+
+/// Currently selected state id (set by clicking the map).
+#[derive(Resource, Default)]
+struct SelectedState(Option<String>);
 
 /// Event for advancing one turn.
 #[derive(Event)]
@@ -85,16 +91,21 @@ fn main() {
         .insert_resource(WorldRes(demo_world()))
         .insert_resource(AiRes(Box::new(StubAi)))
         .insert_resource(SelectedEvent::default())
+        .insert_resource(SelectedState::default())
         .insert_resource(SaveLoadFlags::default())
         .insert_resource(CameraView::default())
+        .insert_resource(states::StateRes::default())
         .add_event::<AdvanceTurn>()
         .add_systems(Startup, setup_world)
         .add_systems(
             Update,
             (
                 camera_pan_zoom_system,
+                drag_pan_system,
+                click_select_system,
                 debug_overlay_system,
                 ui_system,
+                label_system,
                 advance_turn_system,
                 save_load_system,
             ),
@@ -106,6 +117,7 @@ fn main() {
 fn setup_world(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    state_res: Res<states::StateRes>,
 ) {
     debug_log!("setup_world: building land image...");
     let img = worldmap::land_image().clone();
@@ -117,6 +129,10 @@ fn setup_world(
     );
     let handle = images.add(img);
     debug_log!("setup_world: image handle added, images.len()={}", images.len());
+
+    // Overlay image (country/state tint + borders).
+    let overlay_img = overlay::overlay_image(&state_res).clone();
+    let overlay_handle = images.add(overlay_img);
 
     // Camera: centered on (0,0).
     commands.spawn(Camera2d);
@@ -135,7 +151,22 @@ fn setup_world(
         },
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
-    debug_log!("setup_world: camera + sprite spawned");
+
+    // Overlay sprite above land (z=1.0).
+    commands.spawn((
+        Sprite {
+            image: overlay_handle,
+            custom_size: Some(Vec2::new(
+                worldmap::TEX_W as f32,
+                worldmap::TEX_H as f32,
+            )),
+            color: Color::WHITE,
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 0.0, 1.0),
+    ));
+
+    debug_log!("setup_world: camera + sprites spawned");
 }
 
 /// Pan (arrow keys / WASD) and zoom (scroll) the camera.
@@ -181,6 +212,60 @@ fn camera_pan_zoom_system(
     // At scale 0.3, 1 world unit = 0.3px, so 4096 units = 1229px.
     cam.translation = Vec3::new(center.x, center.y, 1.0);
     cam.scale = Vec3::new(scale, scale, 1.0);
+}
+
+/// Drag-to-pan: while the right mouse button is held, mouse motion pans the
+/// camera. The motion delta is in screen pixels; world delta = pixel * scale.
+/// Updates `view.center`; camera_pan_zoom_system applies it to the transform.
+fn drag_pan_system(
+    mut motion_ev: EventReader<MouseMotion>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut view: ResMut<CameraView>,
+) {
+    if !mouse.pressed(MouseButton::Right) {
+        for _ in motion_ev.read() {}
+        return;
+    }
+    let scale = view.scale;
+    let mut center = view.center;
+    for ev in motion_ev.read() {
+        center.x -= ev.delta.x * scale;
+        center.y += ev.delta.y * scale;
+    }
+    view.center = center;
+}
+
+/// Click-to-select: a left click picks the state under the cursor via the
+/// per-pixel state map. Clicking ocean clears the selection.
+fn click_select_system(
+    mut selected: ResMut<SelectedState>,
+    state_res: Res<states::StateRes>,
+    view: Res<CameraView>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let win = match windows.get_single() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    let cursor = match win.cursor_position() {
+        Some(c) => c,
+        None => return,
+    };
+    let vp_w = win.width();
+    let vp_h = win.height();
+    // Screen -> world.
+    let wx = (cursor.x - vp_w * 0.5) * view.scale + view.center.x;
+    let wy = -(cursor.y - vp_h * 0.5) * view.scale + view.center.y;
+    // World -> texture pixel.
+    let tex_x = ((wx / (worldmap::TEX_W as f32 / 360.0) + 180.0) / 360.0
+        * worldmap::TEX_W as f32) as u32;
+    let tex_y = ((90.0 - wy / (worldmap::TEX_H as f32 / 180.0)) / 180.0
+        * worldmap::TEX_H as f32) as u32;
+    selected.0 = overlay::pick_state(&state_res, tex_x, tex_y);
 }
 
 /// Debug overlay: shows camera/sprite state and image stats in a corner.
@@ -303,6 +388,8 @@ fn main_ui_style(ctx: &egui::Context) {
 /// System that draws the UI overlay and handles button clicks.
 fn ui_system(
     world_res: Res<WorldRes>,
+    state_res: Res<states::StateRes>,
+    selected_state: Res<SelectedState>,
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedEvent>,
     mut flags: ResMut<SaveLoadFlags>,
@@ -354,6 +441,40 @@ fn ui_system(
                 ui.label(format!("  treasury {:.0}", polity.treasury));
                 ui.label(format!("  military {:.1}", polity.military_strength));
                 ui.add_space(4.0);
+            }
+        });
+
+    // Selected State panel (bottom-left).
+    egui::Window::new("Selected State")
+        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
+        .resizable(true)
+        .min_width(180.0)
+        .show(ctx, |ui| {
+            if let Some(sid) = &selected_state.0 {
+                if let Some(state) = state_res.0.states.get(sid) {
+                    ui.strong(&state.display);
+                    ui.label(format!("ID: {}", state.id));
+                    if !state.iso_a2.is_empty() {
+                        ui.label(format!("ISO: {} / {}", state.iso_a2, state.iso_a3));
+                    }
+                    ui.label(format!("Border rings: {}", state.land_ring_indices.len()));
+                    if let Some(country) = state_res.0.countries.get(&state.country_id) {
+                        ui.label(format!("Country: {}", country.display));
+                    }
+                    let [r, g, b] = state.color;
+                    ui.colored_label(
+                        egui::Color32::from_rgb(
+                            (r * 255.0) as u8,
+                            (g * 255.0) as u8,
+                            (b * 255.0) as u8,
+                        ),
+                        "■ State color",
+                    );
+                } else {
+                    ui.weak("(state data missing)");
+                }
+            } else {
+                ui.weak("(click a state to select)");
             }
         });
 
@@ -468,6 +589,88 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
     }
     ui.label(&result.narrative_hint);
     ui.separator();
+}
+
+/// Draw state/country labels when zoomed in (view.scale >= 2.0).
+///
+/// World→screen transform: the land sprite is centered at origin with size
+/// TEX_W×TEX_H world units. Texture pixel (px,py) maps to world
+/// (px - TEX_W/2, TEX_H/2 - py). A world point w appears on screen at
+/// ((w - center)/scale) + viewport_center, with y negated (screen y is down).
+fn label_system(
+    mut contexts: EguiContexts,
+    state_res: Res<states::StateRes>,
+    view: Res<CameraView>,
+) {
+    if view.scale < 2.0 {
+        return;
+    }
+    let ctx = contexts.ctx_mut();
+    let screen = ctx.screen_rect();
+    let vp_w = screen.width();
+    let vp_h = screen.height();
+    let cx = view.center.x;
+    let cy = view.center.y;
+    let scale = view.scale;
+
+    let painter = ctx.layer_painter(egui::LayerId::background());
+
+    // Draw country labels (larger) and state labels (smaller).
+    // Only draw states whose seed is on-screen.
+    let text_color = egui::Color32::from_rgba_premultiplied(230, 230, 210, 220);
+
+    for country in state_res.0.countries.values() {
+        let w = world_to_screen(country.centroid_lon, country.centroid_lat, cx, cy, scale, vp_w, vp_h);
+        if w.x < -50.0 || w.x > vp_w + 50.0 || w.y < -20.0 || w.y > vp_h + 20.0 {
+            continue;
+        }
+        painter.text(
+            w,
+            egui::Align2::CENTER_CENTER,
+            &country.display,
+            egui::FontId::proportional(15.0),
+            text_color,
+        );
+    }
+
+    for state in state_res.0.states.values() {
+        let w = world_to_screen(state.centroid_lon, state.centroid_lat, cx, cy, scale, vp_w, vp_h);
+        if w.x < -30.0 || w.x > vp_w + 30.0 || w.y < -15.0 || w.y > vp_h + 15.0 {
+            continue;
+        }
+        // Skip if state name equals country name (avoid clutter).
+        if let Some(c) = state_res.0.countries.get(&state.country_id) {
+            if state.display == c.display {
+                continue;
+            }
+        }
+        painter.text(
+            w,
+            egui::Align2::CENTER_CENTER,
+            &state.display,
+            egui::FontId::proportional(11.0),
+            egui::Color32::from_rgba_premultiplied(200, 200, 180, 180),
+        );
+    }
+}
+
+/// Project (lon, lat) to screen coordinates given camera state.
+fn world_to_screen(
+    lon: f32,
+    lat: f32,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    vp_w: f32,
+    vp_h: f32,
+) -> egui::Pos2 {
+    // World position of (lon,lat): sprite centered at origin, size TEX_W×TEX_H.
+    let wx = lon * (worldmap::TEX_W as f32 / 360.0);
+    let wy = lat * (worldmap::TEX_H as f32 / 180.0);
+    // Camera: screen = (world - center)/scale + viewport_center, y negated.
+    let sx = (wx - cx) / scale + vp_w * 0.5;
+    let sy = -(wy - cy) / scale + vp_h * 0.5;
+    egui::Pos2::new(sx, sy)
 }
 
 /// System that advances the turn when the button is pressed.

@@ -19,7 +19,8 @@ type Ring = Vec<(f32, f32)>;
 static LAND: OnceLock<Vec<Ring>> = OnceLock::new();
 static LAND_IMAGE: OnceLock<Image> = OnceLock::new();
 
-fn land_data() -> &'static Vec<Ring> {
+/// Get the land rings (public for states module).
+pub fn land_data() -> &'static Vec<Ring> {
     LAND.get_or_init(|| serde_json::from_str(LAND_JSON).unwrap_or_default())
 }
 

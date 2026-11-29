@@ -3688,6 +3688,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "phcat-engine",
+ "regex",
  "serde",
  "serde_json",
 ]
