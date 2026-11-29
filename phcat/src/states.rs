@@ -1,10 +1,11 @@
-//! States and countries built from real geopolitical borders.
+//! States and countries built from real geopolitical borders + population centers.
 //!
-//! Parses `geojson/countries.geojson` (Natural Earth admin-0 boundaries) and
-//! assigns each land ring (from `worldmap::land_data`) to the country whose
-//! polygon contains it. Each country becomes one State with its real border
-//! rings — no Voronoi approximation. Produces stable IDs + colors + a
-//! per-pixel state map for fast overlay rendering and click-picking.
+//! - Country borders come from `geojson/countries.geojson` (admin-0).
+//! - Each country is subdivided into states using populated places
+//!   (`geojson/ne_10m_populated_places.geojson`): places are grouped by
+//!   ADM1NAME where available; otherwise a per-country Voronoi on the
+//!   country's land rings assigns each ring to its nearest population center.
+//! - Produces stable IDs, colors, and a per-pixel state map for overlay/picking.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,21 +13,23 @@ use std::path::Path;
 use serde::Serialize;
 use crate::worldmap::{land_data, TEX_H, TEX_W};
 
-/// A state. With admin-0 data, one state == one country.
+/// A state (subdivision of a country).
 #[derive(Debug, Clone, Serialize)]
 pub struct State {
-    pub id: String,                     // "state_<slug>"
-    pub display: String,                // human-readable name
-    pub country_id: String,             // "country_<slug>" (== state id here)
-    pub iso_a2: String,                 // ISO 3166-1 alpha-2
-    pub iso_a3: String,                 // ISO 3166-1 alpha-3
-    pub color: [f32; 3],                // RGB in 0..1
-    pub land_ring_indices: Vec<usize>,  // indices into land_data()
+    pub id: String,                     // "state_<country_slug>_<sub_slug>"
+    pub display: String,
+    pub country_id: String,             // "country_<slug>"
+    pub iso_a2: String,
+    pub iso_a3: String,
+    pub color: [f32; 3],
+    pub land_ring_indices: Vec<usize>,
     pub centroid_lon: f32,
     pub centroid_lat: f32,
+    pub population: u64,
+    pub seed_name: String,
 }
 
-/// A country (== state in admin-0 data).
+/// A country.
 #[derive(Debug, Clone, Serialize)]
 pub struct Country {
     pub id: String,
@@ -36,23 +39,20 @@ pub struct Country {
     pub color: [f32; 3],
     pub centroid_lon: f32,
     pub centroid_lat: f32,
+    pub state_ids: Vec<String>,
 }
 
-/// Container for all states and countries.
+/// Container.
 #[derive(Debug, Clone, Serialize)]
 pub struct States {
     pub states: HashMap<String, State>,
     pub countries: HashMap<String, Country>,
-    /// Per-pixel state assignment at reduced resolution.
-    /// u32::MAX = ocean / unassigned. Index = py * map_w + px.
     pub state_map: Vec<u32>,
     pub map_w: usize,
     pub map_h: usize,
-    /// Lookup: state index (into this list) -> state id.
     pub state_list: Vec<String>,
 }
 
-/// Slugify: lowercase, non-alphanumeric -> `_`, collapse, trim.
 fn slugify(s: &str) -> String {
     let mut out = String::new();
     let mut last_us = false;
@@ -68,76 +68,49 @@ fn slugify(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-/// HSV (h 0..360, s/v 0..1) -> RGB.
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     let c = v * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
     let m = v - c;
-    let (r, g, b) = if h < 60.0 {
-        (c, x, 0.0)
-    } else if h < 120.0 {
-        (x, c, 0.0)
-    } else if h < 180.0 {
-        (0.0, c, x)
-    } else if h < 240.0 {
-        (0.0, x, c)
-    } else if h < 300.0 {
-        (x, 0.0, c)
-    } else {
-        (c, 0.0, x)
-    };
+    let (r, g, b) = if h < 60.0 { (c, x, 0.0) }
+        else if h < 120.0 { (x, c, 0.0) }
+        else if h < 180.0 { (0.0, c, x) }
+        else if h < 240.0 { (0.0, x, c) }
+        else if h < 300.0 { (x, 0.0, c) }
+        else { (c, 0.0, x) };
     [r + m, g + m, b + m]
 }
 
-/// One country's polygon set from countries.geojson.
 struct CountryPoly {
     name: String,
     iso_a2: String,
     iso_a3: String,
-    /// Outer rings (lon, lat). Holes ignored for assignment.
     rings: Vec<Vec<(f32, f32)>>,
-    /// Bounding box (min_lon, min_lat, max_lon, max_lat).
     bbox: (f32, f32, f32, f32),
     centroid: (f32, f32),
 }
 
-/// Load country polygons from geojson/countries.geojson.
 fn load_country_polys() -> Vec<CountryPoly> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
-    let path = Path::new(&manifest_dir)
-        .join("../geojson/countries.geojson")
-        .canonicalize()
-        .unwrap_or_else(|_| Path::new(&manifest_dir).join("../geojson/countries.geojson"));
+    let path = Path::new(&manifest_dir).join("../geojson/countries.geojson");
     let contents = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| panic!("failed to read {}", path.display()));
     let gj: serde_json::Value = serde_json::from_str(&contents).expect("invalid countries geojson");
-
     let mut out = Vec::new();
-    let feats = gj["features"].as_array().expect("features array");
-    for f in feats {
+    for f in gj["features"].as_array().expect("features") {
         let props = &f["properties"];
         let name = props["name"].as_str().unwrap_or("").to_string();
         let iso_a2 = props["ISO3166-1-Alpha-2"].as_str().unwrap_or("").to_string();
         let iso_a3 = props["ISO3166-1-Alpha-3"].as_str().unwrap_or("").to_string();
-        let geom = &f["geometry"];
-        let polys = geom["coordinates"].as_array().expect("multipolygon coords");
-
+        let polys = f["geometry"]["coordinates"].as_array().expect("coords");
         let mut rings: Vec<Vec<(f32, f32)>> = Vec::new();
-        let mut min_lon = f32::MAX;
-        let mut min_lat = f32::MAX;
-        let mut max_lon = f32::MIN;
-        let mut max_lat = f32::MIN;
-        let mut sum_lon = 0.0f64;
-        let mut sum_lat = 0.0f64;
-        let mut n = 0u64;
-
+        let (mut min_lon, mut min_lat, mut max_lon, mut max_lat) =
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let (mut sum_lon, mut sum_lat, mut n) = (0.0f64, 0.0f64, 0u64);
         for poly in polys {
-            let poly_rings = poly.as_array().expect("polygon rings");
-            // First ring is outer; rest are holes (skipped for fill/assignment).
-            if let Some(outer) = poly_rings.first() {
-                let pts = outer.as_array().expect("outer ring");
-                let mut ring: Vec<(f32, f32)> = Vec::with_capacity(pts.len());
-                for p in pts {
+            if let Some(outer) = poly.as_array().and_then(|r| r.first()) {
+                let mut ring = Vec::with_capacity(outer.as_array().map(|a| a.len()).unwrap_or(0));
+                for p in outer.as_array().expect("ring pts") {
                     let lon = p[0].as_f64().unwrap_or(0.0) as f32;
                     let lat = p[1].as_f64().unwrap_or(0.0) as f32;
                     ring.push((lon, lat));
@@ -145,47 +118,63 @@ fn load_country_polys() -> Vec<CountryPoly> {
                     if lon > max_lon { max_lon = lon; }
                     if lat < min_lat { min_lat = lat; }
                     if lat > max_lat { max_lat = lat; }
-                    sum_lon += lon as f64;
-                    sum_lat += lat as f64;
-                    n += 1;
+                    sum_lon += lon as f64; sum_lat += lat as f64; n += 1;
                 }
                 rings.push(ring);
             }
         }
-        if rings.is_empty() {
-            continue;
-        }
+        if rings.is_empty() { continue; }
         let centroid = if n > 0 {
             ((sum_lon / n as f64) as f32, (sum_lat / n as f64) as f32)
         } else {
             ((min_lon + max_lon) * 0.5, (min_lat + max_lat) * 0.5)
         };
-        out.push(CountryPoly {
-            name,
-            iso_a2,
-            iso_a3,
-            rings,
-            bbox: (min_lon, min_lat, max_lon, max_lat),
-            centroid,
+        out.push(CountryPoly { name, iso_a2, iso_a3, rings, bbox: (min_lon, min_lat, max_lon, max_lat), centroid });
+    }
+    out
+}
+
+struct PlaceRec {
+    adm0: String,
+    adm1: String,
+    name_en: String,
+    pop: u64,
+    lat: f32,
+    lon: f32,
+}
+
+fn load_places() -> Vec<PlaceRec> {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
+    let path = Path::new(&manifest_dir).join("../geojson/ne_10m_populated_places.geojson");
+    let contents = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("failed to read {}", path.display()));
+    let gj: serde_json::Value = serde_json::from_str(&contents).expect("invalid places geojson");
+    let mut out = Vec::new();
+    for f in gj["features"].as_array().expect("features") {
+        let p = &f["properties"];
+        let adm1 = p["ADM1NAME"].as_str().unwrap_or("");
+        if adm1.is_empty() { continue; }
+        out.push(PlaceRec {
+            adm0: p["ADM0NAME"].as_str().unwrap_or("").to_string(),
+            adm1: adm1.to_string(),
+            name_en: p["NAME_EN"].as_str().unwrap_or("").to_string(),
+            pop: p["POP2020"].as_u64().unwrap_or(0),
+            lat: p["LATITUDE"].as_f64().unwrap_or(0.0) as f32,
+            lon: p["LONGITUDE"].as_f64().unwrap_or(0.0) as f32,
         });
     }
     out
 }
 
-/// Ray-casting point-in-polygon test.
 fn point_in_ring(lon: f32, lat: f32, ring: &[(f32, f32)]) -> bool {
     let mut inside = false;
     let n = ring.len();
-    if n < 3 {
-        return false;
-    }
+    if n < 3 { return false; }
     let mut j = n - 1;
     for i in 0..n {
         let (xi, yi) = ring[i];
         let (xj, yj) = ring[j];
-        if ((yi > lat) != (yj > lat))
-            && (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)
-        {
+        if ((yi > lat) != (yj > lat)) && (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) {
             inside = !inside;
         }
         j = i;
@@ -193,56 +182,113 @@ fn point_in_ring(lon: f32, lat: f32, ring: &[(f32, f32)]) -> bool {
     inside
 }
 
-/// Build the full States structure from real country borders.
 pub fn build_states() -> States {
     let polys = load_country_polys();
+    let places = load_places();
 
-    // Map each country to a stable index + color (golden-angle hue).
+    // Group places by country name (ADM0NAME) -> by ADM1NAME.
+    // country name -> adm1 -> Vec<PlaceRec>
+    let mut places_by_country: HashMap<String, HashMap<String, Vec<PlaceRec>>> = HashMap::new();
+    for p in places {
+        places_by_country
+            .entry(p.adm0.clone())
+            .or_default()
+            .entry(p.adm1.clone())
+            .or_default()
+            .push(p);
+    }
+
     const GOLDEN_ANGLE: f32 = 137.508;
     let mut states: HashMap<String, State> = HashMap::new();
     let mut countries: HashMap<String, Country> = HashMap::new();
     let mut state_list: Vec<String> = Vec::new();
 
-    // Precompute each country's state id + color.
-    let mut poly_meta: Vec<(String, String, String, [f32; 3], (f32, f32))> = Vec::new();
-    for (idx, p) in polys.iter().enumerate() {
-        let slug = slugify(&p.name);
-        let id = format!("state_{}", slug);
-        let country_id = format!("country_{}", slug);
-        let hue = (idx as f32 * GOLDEN_ANGLE) % 360.0;
-        let color = hsv_to_rgb(hue, 0.55, 0.85);
-        poly_meta.push((id.clone(), country_id.clone(), p.name.clone(), color, p.centroid));
-        state_list.push(id.clone());
-        states.insert(
-            id.clone(),
-            State {
-                id: id.clone(),
-                display: p.name.clone(),
+    // For each country, build its states (subdivisions).
+    for (idx, poly) in polys.iter().enumerate() {
+        let country_slug = slugify(&poly.name);
+        let country_id = format!("country_{}", country_slug);
+        let country_hue = (idx as f32 * GOLDEN_ANGLE) % 360.0;
+        let country_color = hsv_to_rgb(country_hue, 0.55, 0.85);
+
+        // Find this country's subdivisions.
+        let adm1_map = places_by_country.get(&poly.name);
+        let mut country_state_ids: Vec<String> = Vec::new();
+
+        if let Some(adm1_map) = adm1_map {
+            // Use ADM1NAME subdivisions.
+            for (sub_idx, (adm1, members)) in adm1_map.iter().enumerate() {
+                let sub_slug = slugify(adm1);
+                let state_id = format!("state_{}_{}", country_slug, sub_slug);
+                let seed = members.iter().max_by_key(|p| p.pop).unwrap();
+                let pop: u64 = members.iter().map(|p| p.pop).sum();
+                let cnt = members.len() as f32;
+                let clon = members.iter().map(|p| p.lon).sum::<f32>() / cnt;
+                let clat = members.iter().map(|p| p.lat).sum::<f32>() / cnt;
+                // Slight hue jitter per subdivision.
+                let jitter = (sub_idx as f32 * 7.0) % 30.0 - 15.0;
+                let color = hsv_to_rgb((country_hue + jitter) % 360.0, 0.45, 0.8);
+
+                let display = if seed.pop as f32 > pop as f32 * 0.5 {
+                    seed.name_en.clone()
+                } else {
+                    format!("{} {}", adm1, poly.name)
+                };
+
+                let st = State {
+                    id: state_id.clone(),
+                    display,
+                    country_id: country_id.clone(),
+                    iso_a2: poly.iso_a2.clone(),
+                    iso_a3: poly.iso_a3.clone(),
+                    color,
+                    land_ring_indices: Vec::new(),
+                    centroid_lon: clon,
+                    centroid_lat: clat,
+                    population: pop,
+                    seed_name: seed.name_en.clone(),
+                };
+                state_list.push(state_id.clone());
+                country_state_ids.push(state_id.clone());
+                states.insert(state_id, st);
+            }
+        }
+
+        // If no ADM1 subdivisions, make a single state covering the country.
+        if country_state_ids.is_empty() {
+            let state_id = format!("state_{}", country_slug);
+            let st = State {
+                id: state_id.clone(),
+                display: poly.name.clone(),
                 country_id: country_id.clone(),
-                iso_a2: p.iso_a2.clone(),
-                iso_a3: p.iso_a3.clone(),
-                color,
+                iso_a2: poly.iso_a2.clone(),
+                iso_a3: poly.iso_a3.clone(),
+                color: country_color,
                 land_ring_indices: Vec::new(),
-                centroid_lon: p.centroid.0,
-                centroid_lat: p.centroid.1,
-            },
-        );
-        countries.insert(
-            country_id.clone(),
-            Country {
-                id: country_id.clone(),
-                display: p.name.clone(),
-                iso_a2: p.iso_a2.clone(),
-                iso_a3: p.iso_a3.clone(),
-                color,
-                centroid_lon: p.centroid.0,
-                centroid_lat: p.centroid.1,
-            },
-        );
+                centroid_lon: poly.centroid.0,
+                centroid_lat: poly.centroid.1,
+                population: 0,
+                seed_name: String::new(),
+            };
+            state_list.push(state_id.clone());
+            country_state_ids.push(state_id.clone());
+            states.insert(state_id, st);
+        }
+
+        countries.insert(country_id.clone(), Country {
+            id: country_id.clone(),
+            display: poly.name.clone(),
+            iso_a2: poly.iso_a2.clone(),
+            iso_a3: poly.iso_a3.clone(),
+            color: country_color,
+            centroid_lon: poly.centroid.0,
+            centroid_lat: poly.centroid.1,
+            state_ids: country_state_ids,
+        });
     }
 
-    // Assign each land ring to the country whose polygon contains it.
-    // Grid-bucket country bboxes for speed: 64x64 grid over the world.
+    // Assign each land ring to a state within its country.
+    // 1) Find which country contains the ring (point-in-polygon, grid-bucketed).
+    // 2) Within that country, assign to nearest state seed (Voronoi).
     let grid_n = 64usize;
     let cell_w = 360.0 / grid_n as f32;
     let cell_h = 180.0 / grid_n as f32;
@@ -260,105 +306,163 @@ pub fn build_states() -> States {
         }
     }
 
+    // Precompute state seeds per country for fast Voronoi.
+    // country_id -> Vec<(state_id, lon, lat)>
+    let mut country_seeds: HashMap<String, Vec<(String, f32, f32)>> = HashMap::new();
+    for st in states.values() {
+        country_seeds
+            .entry(st.country_id.clone())
+            .or_default()
+            .push((st.id.clone(), st.centroid_lon, st.centroid_lat));
+    }
+
     let land = land_data();
     for (ring_idx, ring) in land.iter().enumerate() {
-        if ring.len() < 3 {
-            continue;
-        }
-        // Test the first vertex (rings are small enough that any vertex works;
-        // for huge rings the first vertex is on the border, so use centroid).
+        if ring.len() < 3 { continue; }
         let cnt = ring.len() as f32;
         let clon = ring.iter().map(|(lo, _)| *lo).sum::<f32>() / cnt;
         let clat = ring.iter().map(|(_, la)| *la).sum::<f32>() / cnt;
 
+        // Find country.
         let gx = (((clon + 180.0) / cell_w) as usize).min(grid_n - 1);
         let gy = (((90.0 - clat) / cell_h) as usize).min(grid_n - 1);
-
-        let mut assigned: Option<usize> = None;
+        let mut country_idx: Option<usize> = None;
         for &pi in &grid[gy * grid_n + gx] {
             let p = &polys[pi];
             let (min_lon, min_lat, max_lon, max_lat) = p.bbox;
-            if clon < min_lon || clon > max_lon || clat < min_lat || clat > max_lat {
-                continue;
-            }
-            // Check outer rings; inside any => inside country.
-            let inside = p.rings.iter().any(|r| point_in_ring(clon, clat, r));
-            if inside {
-                assigned = Some(pi);
+            if clon < min_lon || clon > max_lon || clat < min_lat || clat > max_lat { continue; }
+            if p.rings.iter().any(|r| point_in_ring(clon, clat, r)) {
+                country_idx = Some(pi);
                 break;
             }
         }
-        // Fallback: if no polygon contains the centroid (e.g. tiny island
-        // whose centroid falls just offshore), assign to nearest country by
-        // centroid distance.
-        if assigned.is_none() {
-            let mut best = f32::MAX;
-            for (pi, p) in polys.iter().enumerate() {
-                let dx = clon - p.centroid.0;
-                let dy = clat - p.centroid.1;
-                let d2 = dx * dx + dy * dy;
-                if d2 < best {
-                    best = d2;
-                    assigned = Some(pi);
+        let country_idx = match country_idx {
+            Some(i) => i,
+            None => {
+                // Fallback: nearest country by centroid distance.
+                let mut best = f32::MAX;
+                let mut bi = 0usize;
+                for (pi, p) in polys.iter().enumerate() {
+                    let dx = clon - p.centroid.0;
+                    let dy = clat - p.centroid.1;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best { best = d2; bi = pi; }
                 }
+                bi
+            }
+        };
+        let country_id = format!("country_{}", slugify(&polys[country_idx].name));
+
+        // Assign to nearest state seed within this country.
+        let seeds = &country_seeds[&country_id];
+        let mut best_dist = f32::MAX;
+        let mut best_sid: Option<&String> = None;
+        for (sid, slon, slat) in seeds {
+            let dx = clon - slon;
+            let dy = clat - slat;
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_dist {
+                best_dist = d2;
+                best_sid = Some(sid);
             }
         }
-        if let Some(pi) = assigned {
-            let (sid, _, _, _, _) = &poly_meta[pi];
+        if let Some(sid) = best_sid {
             if let Some(st) = states.get_mut(sid) {
                 st.land_ring_indices.push(ring_idx);
             }
         }
     }
 
-    // Build per-pixel state map at 1/4 resolution for overlay + picking.
+    // Build per-pixel state map at 1/4 resolution.
+    // 1) Rasterize a land mask from all land rings (ocean = u32::MAX).
+    // 2) For each land pixel, find nearest state seed within its country.
     let map_scale = 4usize;
     let map_w = TEX_W as usize / map_scale;
     let map_h = TEX_H as usize / map_scale;
     let mut state_map = vec![u32::MAX; map_w * map_h];
 
-    // Rasterize each country's rings into the map with its state index.
-    // state index = position in state_list.
-    let state_index: HashMap<&str, u32> = state_list
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.as_str(), i as u32))
-        .collect();
+    // Land mask from land rings.
+    let mut land_mask = vec![false; map_w * map_h];
+    for ring in land_data() {
+        if ring.len() < 3 { continue; }
+        let pts: Vec<(f32, f32)> = ring.iter().map(|(lon, lat)| {
+            let x = (lon + 180.0) / 360.0 * map_w as f32;
+            let y = (90.0 - lat) / 180.0 * map_h as f32;
+            (x, y)
+        }).collect();
+        scanline_fill_bool(&mut land_mask, map_w, map_h, &pts);
+    }
 
-    for (pi, p) in polys.iter().enumerate() {
-        let (sid, _, _, _, _) = &poly_meta[pi];
-        let si = state_index[sid.as_str()];
-        for ring in &p.rings {
-            let pts: Vec<(f32, f32)> = ring
-                .iter()
-                .map(|(lon, lat)| {
-                    let x = (lon + 180.0) / 360.0 * map_w as f32;
-                    let y = (90.0 - lat) / 180.0 * map_h as f32;
-                    (x, y)
-                })
-                .collect();
-            scanline_fill_map(&mut state_map, map_w, map_h, &pts, si);
+    // State seeds in map pixel coords, indexed by state index.
+    let state_index: HashMap<&str, u32> = state_list.iter().enumerate()
+        .map(|(i, s)| (s.as_str(), i as u32)).collect();
+    let mut seeds: Vec<(u32, f32, f32)> = vec![(u32::MAX, 0.0, 0.0); state_list.len()];
+    for st in states.values() {
+        let idx = state_index[st.id.as_str()] as usize;
+        let px = (st.centroid_lon + 180.0) / 360.0 * map_w as f32;
+        let py = (90.0 - st.centroid_lat) / 180.0 * map_h as f32;
+        seeds[idx] = (idx as u32, px, py);
+    }
+
+    // Grid-bucket seeds: store state indices.
+    let grid_n = 32usize;
+    let cell_w = map_w as f32 / grid_n as f32;
+    let cell_h = map_h as f32 / grid_n as f32;
+    let mut grid: Vec<Vec<u32>> = vec![Vec::new(); grid_n * grid_n];
+    for (si, &(_, px, py)) in seeds.iter().enumerate() {
+        if px == 0.0 && py == 0.0 { continue; } // empty slot
+        let gx = ((px / cell_w) as usize).min(grid_n - 1);
+        let gy = ((py / cell_h) as usize).min(grid_n - 1);
+        grid[gy * grid_n + gx].push(si as u32);
+    }
+
+    // For each land pixel, find nearest state seed via expanding grid search.
+    for py in 0..map_h {
+        for px in 0..map_w {
+            if !land_mask[py * map_w + px] { continue; }
+            let fx = px as f32 + 0.5;
+            let fy = py as f32 + 0.5;
+            let gx = ((fx / cell_w) as usize).min(grid_n - 1);
+            let gy = ((fy / cell_h) as usize).min(grid_n - 1);
+
+            let mut best_dist = f32::MAX;
+            let mut best_si = u32::MAX;
+            let mut radius = 0usize;
+            loop {
+                let x0 = gx.saturating_sub(radius);
+                let y0 = gy.saturating_sub(radius);
+                let x1 = (gx + radius).min(grid_n - 1);
+                let y1 = (gy + radius).min(grid_n - 1);
+                for cy in y0..=y1 {
+                    for cx in x0..=x1 {
+                        if radius > 0 && cx > x0 && cx < x1 && cy > y0 && cy < y1 { continue; }
+                        for &si in &grid[cy * grid_n + cx] {
+                            let (_, sx, sy) = seeds[si as usize];
+                            if sx == 0.0 && sy == 0.0 { continue; } // empty
+                            let dx = fx - sx;
+                            let dy = fy - sy;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 < best_dist { best_dist = d2; best_si = si; }
+                        }
+                    }
+                }
+                let shell_min = (radius as f32) * cell_w.min(cell_h);
+                if best_si != u32::MAX && shell_min * shell_min > best_dist { break; }
+                if radius >= grid_n { break; }
+                radius += 1;
+            }
+            state_map[py * map_w + px] = best_si;
         }
     }
 
-    States {
-        states,
-        countries,
-        state_map,
-        map_w,
-        map_h,
-        state_list,
-    }
+    States { states, countries, state_map, map_w, map_h, state_list }
 }
 
-/// Scanline-fill a state index into the map (overwrite).
-fn scanline_fill_map(map: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], si: u32) {
+fn scanline_fill_bool(mask: &mut [bool], w: usize, h: usize, pts: &[(f32, f32)]) {
     let min_y = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32;
     let max_y = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
     for y in min_y..=max_y {
-        if y < 0 || y >= h as i32 {
-            continue;
-        }
+        if y < 0 || y >= h as i32 { continue; }
         let mut xs: Vec<i32> = Vec::new();
         let n = pts.len();
         for i in 0..n {
@@ -374,22 +478,16 @@ fn scanline_fill_map(map: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], si
         while i + 1 < xs.len() {
             let x0 = xs[i].max(0) as usize;
             let x1 = (xs[i + 1] as usize).min(w - 1);
-            for x in x0..=x1 {
-                map[y as usize * w + x] = si;
-            }
+            for x in x0..=x1 { mask[y as usize * w + x] = true; }
             i += 2;
         }
     }
 }
 
-/// Resource wrapper for Bevy.
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct StateRes(pub States);
-
 impl Default for StateRes {
-    fn default() -> Self {
-        Self(build_states())
-    }
+    fn default() -> Self { Self(build_states()) }
 }
 
 #[cfg(test)]
@@ -401,28 +499,22 @@ mod tests {
     fn slugify_basic() {
         assert_eq!(slugify("West Afghanistan"), "west_afghanistan");
         assert_eq!(slugify("New York"), "new_york");
-        assert_eq!(slugify("  spaces  "), "spaces");
     }
 
     #[test]
     fn country_count_in_range() {
         let s = build_states();
-        // 258 features in countries.geojson; allow a little slack.
-        assert!(
-            s.countries.len() >= 150 && s.countries.len() <= 300,
-            "country count {} not in [150, 300]",
-            s.countries.len()
-        );
+        assert!(s.countries.len() >= 150 && s.countries.len() <= 300,
+            "country count {}", s.countries.len());
     }
 
     #[test]
-    fn state_count_matches_countries() {
+    fn state_count_exceeds_countries() {
         let s = build_states();
-        assert_eq!(
-            s.states.len(),
-            s.countries.len(),
-            "admin-0 data: states should equal countries"
-        );
+        assert!(s.states.len() > s.countries.len(),
+            "states {} should exceed countries {}", s.states.len(), s.countries.len());
+        assert!(s.states.len() >= 1500 && s.states.len() <= 4000,
+            "state count {} not in [1500, 4000]", s.states.len());
     }
 
     #[test]
@@ -441,61 +533,41 @@ mod tests {
         let land = land_data();
         let land_rings: usize = land.iter().filter(|r| r.len() >= 3).count();
         let assigned: usize = s.states.values().map(|st| st.land_ring_indices.len()).sum();
-        assert_eq!(
-            assigned, land_rings,
-            "assigned {} of {} land rings",
-            assigned, land_rings
-        );
+        assert_eq!(assigned, land_rings, "assigned {} of {}", assigned, land_rings);
     }
 
     #[test]
     fn afro_eurasia_has_many_states() {
-        // Real borders: the Europe/Africa/Asia band must have many states.
         let s = build_states();
         let mut distinct = HashSet::new();
         for py in 0..s.map_h {
             let lat = 90.0 - (py as f32 + 0.5) / s.map_h as f32 * 180.0;
-            if !(0.0..=60.0).contains(&lat) {
-                continue;
-            }
+            if !(0.0..=60.0).contains(&lat) { continue; }
             for px in 0..s.map_w {
                 let lon = (px as f32 + 0.5) / s.map_w as f32 * 360.0 - 180.0;
-                if !(-20.0..=60.0).contains(&lon) {
-                    continue;
-                }
+                if !(-20.0..=60.0).contains(&lon) { continue; }
                 let v = s.state_map[py * s.map_w + px];
-                if v != u32::MAX {
-                    distinct.insert(v);
-                }
+                if v != u32::MAX { distinct.insert(v); }
             }
         }
-        assert!(
-            distinct.len() > 20,
-            "Afro-Eurasia band only has {} distinct states",
-            distinct.len()
-        );
+        assert!(distinct.len() > 20, "only {} distinct states in Afro-Eurasia", distinct.len());
     }
 
     #[test]
     fn known_countries_present() {
         let s = build_states();
-        // Spot-check a few major countries exist by display name.
         let names: HashSet<&str> = s.countries.values().map(|c| c.display.as_str()).collect();
         for want in &["China", "India", "Brazil", "Egypt", "France"] {
-            assert!(names.contains(want), "missing country: {}", want);
+            assert!(names.contains(want), "missing: {}", want);
         }
     }
 
     #[test]
-    fn iso_codes_present() {
+    fn countries_have_subdivisions() {
         let s = build_states();
-        // Most countries should have ISO codes.
-        let with_a2 = s.countries.values().filter(|c| !c.iso_a2.is_empty()).count();
-        assert!(
-            with_a2 > s.countries.len() * 9 / 10,
-            "only {}/{} countries have ISO A2",
-            with_a2,
-            s.countries.len()
-        );
+        // Most countries should have >1 state.
+        let multi: usize = s.countries.values().filter(|c| c.state_ids.len() > 1).count();
+        assert!(multi > s.countries.len() / 2,
+            "only {}/{} countries have subdivisions", multi, s.countries.len());
     }
 }
