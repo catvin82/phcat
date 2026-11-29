@@ -170,12 +170,16 @@ fn build_region_overlay(states: &StateRes) -> Image {
         }
     }
     let data = &mut img.data;
+    // Regions are logical groupings of states — they have NO borders of their
+    // own. We apply only a very faint tint (alpha ~10) so the grouping is
+    // subtly visible in debug while the existing state borders (drawn by the
+    // state overlay below) remain the only borders on screen.
     for my in 0..map_h {
         for mx in 0..map_w {
             let ri = s.region_map[my * map_w + mx];
             if ri == u32::MAX { continue; }
             let [r, g, b] = region_rgb[ri as usize];
-            let color = [r, g, b, 64u8]; // brighter than state overlay
+            let color = [r, g, b, 10u8];
             let x0 = mx * scale;
             let y0 = my * scale;
             for dy in 0..scale {
