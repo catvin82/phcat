@@ -12,6 +12,7 @@ use crate::states::StateRes;
 use crate::worldmap::{TEX_H, TEX_W};
 
 static OVERLAY_IMAGE: OnceLock<Image> = OnceLock::new();
+static REGION_OVERLAY_IMAGE: OnceLock<Image> = OnceLock::new();
 
 /// Build the overlay image from the per-pixel state map.
 fn build_overlay(states: &StateRes) -> Image {
@@ -141,6 +142,61 @@ pub fn overlay_image(states: &StateRes) -> &'static Image {
     OVERLAY_IMAGE.get_or_init(|| build_overlay(states))
 }
 
+/// Build a debug region overlay (brighter, higher alpha) for `--debug` runs.
+fn build_region_overlay(states: &StateRes) -> Image {
+    let mut img = Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: TEX_W,
+            height: TEX_H,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        vec![0u8; (TEX_W * TEX_H * 4) as usize],
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::render::render_asset::RenderAssetUsages::default(),
+    );
+    let s = &states.0;
+    let map_w = s.map_w;
+    let map_h = s.map_h;
+    let scale = TEX_W as usize / map_w;
+    let mut region_rgb: Vec<[u8; 3]> = vec![[0, 0, 0]; s.region_list.len()];
+    for (i, rid) in s.region_list.iter().enumerate() {
+        if let Some(r) = s.regions.get(rid) {
+            region_rgb[i] = [
+                (r.color[0] * 255.0) as u8,
+                (r.color[1] * 255.0) as u8,
+                (r.color[2] * 255.0) as u8,
+            ];
+        }
+    }
+    let data = &mut img.data;
+    for my in 0..map_h {
+        for mx in 0..map_w {
+            let ri = s.region_map[my * map_w + mx];
+            if ri == u32::MAX { continue; }
+            let [r, g, b] = region_rgb[ri as usize];
+            let color = [r, g, b, 64u8]; // brighter than state overlay
+            let x0 = mx * scale;
+            let y0 = my * scale;
+            for dy in 0..scale {
+                let y = y0 + dy;
+                let row = y * TEX_W as usize * 4;
+                for dx in 0..scale {
+                    let x = x0 + dx;
+                    let off = row + x * 4;
+                    blend_pixel(&mut data[off..off + 4], color);
+                }
+            }
+        }
+    }
+    img
+}
+
+/// Get or build the debug region overlay image.
+pub fn region_overlay_image(states: &StateRes) -> &'static Image {
+    REGION_OVERLAY_IMAGE.get_or_init(|| build_region_overlay(states))
+}
+
 /// Pick the state id at a texture pixel coordinate, if any.
 pub fn pick_state(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
     let s = &states.0;
@@ -154,6 +210,22 @@ pub fn pick_state(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
         None
     } else {
         s.state_list.get(si as usize).cloned()
+    }
+}
+
+/// Pick the region id at a texture pixel coordinate, if any.
+pub fn pick_region(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
+    let s = &states.0;
+    let mx = (tex_x as usize) / (TEX_W as usize / s.map_w);
+    let my = (tex_y as usize) / (TEX_H as usize / s.map_h);
+    if mx >= s.map_w || my >= s.map_h {
+        return None;
+    }
+    let ri = s.region_map[my * s.map_w + mx];
+    if ri == u32::MAX {
+        None
+    } else {
+        s.region_list.get(ri as usize).cloned()
     }
 }
 

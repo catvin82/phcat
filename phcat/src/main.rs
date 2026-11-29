@@ -52,6 +52,10 @@ struct SelectedEvent(Option<usize>);
 #[derive(Resource, Default)]
 struct SelectedState(Option<String>);
 
+/// Currently selected region id (debug mode only).
+#[derive(Resource, Default)]
+struct SelectedRegion(Option<String>);
+
 /// Event for advancing one turn.
 #[derive(Event)]
 struct AdvanceTurn;
@@ -92,6 +96,7 @@ fn main() {
         .insert_resource(AiRes(Box::new(StubAi)))
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
+        .insert_resource(SelectedRegion::default())
         .insert_resource(SaveLoadFlags::default())
         .insert_resource(CameraView::default())
         .insert_resource(states::StateRes::default())
@@ -166,6 +171,24 @@ fn setup_world(
         Transform::from_xyz(0.0, 0.0, 1.0),
     ));
 
+    // Debug-only region overlay sprite (z=2.0, above state overlay).
+    if is_debug() {
+        let region_img = overlay::region_overlay_image(&state_res).clone();
+        let region_handle = images.add(region_img);
+        commands.spawn((
+            Sprite {
+                image: region_handle,
+                custom_size: Some(Vec2::new(
+                    worldmap::TEX_W as f32,
+                    worldmap::TEX_H as f32,
+                )),
+                color: Color::WHITE,
+                ..Default::default()
+            },
+            Transform::from_xyz(0.0, 0.0, 2.0),
+        ));
+    }
+
     debug_log!("setup_world: camera + sprites spawned");
 }
 
@@ -235,10 +258,11 @@ fn drag_pan_system(
     view.center = center;
 }
 
-/// Click-to-select: a left click (without drag) picks the state under the
-/// cursor via the per-pixel state map. Clicking ocean clears the selection.
+/// Click-to-select: a left click picks the state (and region, in debug)
+/// under the cursor via the per-pixel maps. Clicking ocean clears selection.
 fn click_select_system(
     mut selected: ResMut<SelectedState>,
+    mut selected_region: ResMut<SelectedRegion>,
     state_res: Res<states::StateRes>,
     view: Res<CameraView>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -246,14 +270,6 @@ fn click_select_system(
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
-    }
-    // Skip if the left button is still held (drag in progress) — the user
-    // will click again to select. This prevents drag from selecting.
-    if mouse.pressed(MouseButton::Left) {
-        // Check if this is a fresh press (just_pressed) vs a drag continuation.
-        // just_pressed fires once; if still pressed, it's the start of a drag.
-        // We allow it: the click-select will fire and set selection, then drag
-        // takes over. This is fine — selection is set on press, drag pans.
     }
     let win = match windows.get_single() {
         Ok(w) => w,
@@ -274,6 +290,9 @@ fn click_select_system(
     let tex_y = ((90.0 - wy / (worldmap::TEX_H as f32 / 180.0)) / 180.0
         * worldmap::TEX_H as f32) as u32;
     selected.0 = overlay::pick_state(&state_res, tex_x, tex_y);
+    if is_debug() {
+        selected_region.0 = overlay::pick_region(&state_res, tex_x, tex_y);
+    }
 }
 
 /// Debug overlay: shows camera/sprite state and image stats in a corner.
@@ -398,6 +417,7 @@ fn ui_system(
     world_res: Res<WorldRes>,
     state_res: Res<states::StateRes>,
     selected_state: Res<SelectedState>,
+    selected_region: Res<SelectedRegion>,
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedEvent>,
     mut flags: ResMut<SaveLoadFlags>,
@@ -485,6 +505,46 @@ fn ui_system(
                 ui.weak("(click a state to select)");
             }
         });
+
+    // Debug-only Selected Region panel.
+    if is_debug() {
+        egui::Window::new("Selected Region (debug)")
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -220.0))
+            .resizable(true)
+            .min_width(180.0)
+            .show(ctx, |ui| {
+                if let Some(rid) = &selected_region.0 {
+                    if let Some(region) = state_res.0.regions.get(rid) {
+                        ui.strong(&region.display);
+                        ui.label(format!("ID: {}", region.id));
+                        ui.label(format!("Population: {}", region.population));
+                        ui.label(format!("States: {}", region.state_ids.len()));
+                        if let Some(country) = state_res.0.countries.get(&region.country_id) {
+                            ui.label(format!("Country: {}", country.display));
+                        }
+                        let [r, g, b] = region.color;
+                        ui.colored_label(
+                            egui::Color32::from_rgb(
+                                (r * 255.0) as u8,
+                                (g * 255.0) as u8,
+                                (b * 255.0) as u8,
+                            ),
+                            "■ Region color",
+                        );
+                        ui.label("Member states:");
+                        for sid in &region.state_ids {
+                            if let Some(st) = state_res.0.states.get(sid) {
+                                ui.label(format!("  {}", st.display));
+                            }
+                        }
+                    } else {
+                        ui.weak("(region data missing)");
+                    }
+                } else {
+                    ui.weak("(click to select region)");
+                }
+            });
+    }
 
     egui::Window::new("Event Log")
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))

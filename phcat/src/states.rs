@@ -42,11 +42,30 @@ pub struct Country {
     pub state_ids: Vec<String>,
 }
 
+/// A region: a mid-level grouping of states that the AI manages.
+/// ~400 regions total; each contains several states.
+#[derive(Debug, Clone, Serialize)]
+pub struct Region {
+    pub id: String,                 // "region_<n>"
+    pub display: String,
+    pub country_id: String,
+    pub state_ids: Vec<String>,     // states in this region
+    pub color: [f32; 3],
+    pub centroid_lon: f32,
+    pub centroid_lat: f32,
+    pub population: u64,
+}
+
 /// Container.
 #[derive(Debug, Clone, Serialize)]
 pub struct States {
     pub states: HashMap<String, State>,
     pub countries: HashMap<String, Country>,
+    pub regions: HashMap<String, Region>,
+    /// region index -> region id (for the per-pixel region map).
+    pub region_list: Vec<String>,
+    /// Per-pixel region assignment (u32::MAX = ocean). Built at map resolution.
+    pub region_map: Vec<u32>,
     pub state_map: Vec<u32>,
     pub map_w: usize,
     pub map_h: usize,
@@ -369,6 +388,10 @@ pub fn build_states() -> States {
             states.insert(state_id, st);
         }
 
+        // Dedupe country_state_ids (slug collisions can produce duplicates).
+        country_state_ids.sort();
+        country_state_ids.dedup();
+
         countries.insert(country_id.clone(), Country {
             id: country_id.clone(),
             display: poly.name.clone(),
@@ -380,6 +403,10 @@ pub fn build_states() -> States {
             state_ids: country_state_ids,
         });
     }
+
+    // Dedupe state_list (slug collisions).
+    state_list.sort();
+    state_list.dedup();
 
     // Assign each land ring to a state within its country.
     // 1) Find which country contains the ring (point-in-polygon, grid-bucketed).
@@ -575,7 +602,181 @@ pub fn build_states() -> States {
         }
     }
 
-    States { states, countries, state_map, map_w, map_h, state_list }
+    // Build ~400 regions by grouping states within each country.
+    // Target ~400 regions total; distribute proportionally to state count.
+    let total_states = states.len();
+    let target_regions = 400usize;
+    let mut regions: HashMap<String, Region> = HashMap::new();
+    let mut region_list: Vec<String> = Vec::new();
+
+    // For each country, decide how many regions it gets (proportional to
+    // its state count, min 1, max = state count).
+    let mut country_region_counts: HashMap<String, usize> = HashMap::new();
+    let mut assigned = 0usize;
+    for (cid, c) in &countries {
+        let n = c.state_ids.len();
+        let rc = ((n * target_regions) / total_states).max(1).min(n);
+        country_region_counts.insert(cid.clone(), rc);
+        assigned += rc;
+    }
+    // Adjust to hit ~400 (add to largest countries that can grow).
+    while assigned < target_regions {
+        let mut best: Option<String> = None;
+        for (cid, rc) in &country_region_counts {
+            let n = countries[cid].state_ids.len();
+            if *rc < n {
+                if best.is_none()
+                    || countries[cid].state_ids.len() > countries[best.as_ref().unwrap()].state_ids.len()
+                {
+                    best = Some(cid.clone());
+                }
+            }
+        }
+        if let Some(cid) = best {
+            *country_region_counts.get_mut(&cid).unwrap() += 1;
+            assigned += 1;
+        } else { break; }
+    }
+
+    // Build regions: split each country's states into N groups by
+    // geographic proximity (farthest-point seeding + nearest assignment).
+    let mut region_idx = 0usize;
+    for (cid, c) in &countries {
+        let rc = country_region_counts[cid];
+        let cstate_ids = &c.state_ids;
+        if rc == 0 || cstate_ids.is_empty() { continue; }
+
+        let mut seeds: Vec<usize> = Vec::with_capacity(rc);
+        seeds.push(0);
+        while seeds.len() < rc {
+            let mut best_i = 0;
+            let mut best_d = -1.0f32;
+            for (i, sid) in cstate_ids.iter().enumerate() {
+                if seeds.contains(&i) { continue; }
+                let st = &states[sid];
+                let mut d = f32::MAX;
+                for &si in &seeds {
+                    let ss = &states[&cstate_ids[si]];
+                    let dx = st.centroid_lon - ss.centroid_lon;
+                    let dy = st.centroid_lat - ss.centroid_lat;
+                    d = d.min(dx*dx + dy*dy);
+                }
+                if d > best_d { best_d = d; best_i = i; }
+            }
+            seeds.push(best_i);
+        }
+
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); rc];
+        for (i, sid) in cstate_ids.iter().enumerate() {
+            let st = &states[sid];
+            let mut best_g = 0;
+            let mut best_d = f32::MAX;
+            for (g, &si) in seeds.iter().enumerate() {
+                let ss = &states[&cstate_ids[si]];
+                let dx = st.centroid_lon - ss.centroid_lon;
+                let dy = st.centroid_lat - ss.centroid_lat;
+                let d2 = dx*dx + dy*dy;
+                if d2 < best_d { best_d = d2; best_g = g; }
+            }
+            groups[best_g].push(i);
+        }
+
+        for (g, members) in groups.into_iter().enumerate() {
+            if members.is_empty() { continue; }
+            let region_id = format!("region_{}", region_idx);
+            region_idx += 1;
+            let seed_state = &states[&cstate_ids[seeds[g]]];
+            let pop: u64 = members.iter()
+                .map(|&i| states[&cstate_ids[i]].population).sum();
+            let cnt = members.len() as f32;
+            let clon = members.iter()
+                .map(|&i| states[&cstate_ids[i]].centroid_lon).sum::<f32>() / cnt;
+            let clat = members.iter()
+                .map(|&i| states[&cstate_ids[i]].centroid_lat).sum::<f32>() / cnt;
+            let jitter = (g as f32 * 11.0) % 40.0 - 20.0;
+            let base_hue = (c.color[0].atan2(c.color[2]).to_degrees() + jitter).rem_euclid(360.0);
+            let color = hsv_to_rgb(base_hue, 0.5, 0.8);
+            let display = format!("{} {}", seed_state.display, c.display);
+            let state_ids: Vec<String> = members.iter()
+                .map(|&i| cstate_ids[i].clone()).collect();
+            regions.insert(region_id.clone(), Region {
+                id: region_id.clone(),
+                display,
+                country_id: cid.clone(),
+                state_ids,
+                color,
+                centroid_lon: clon,
+                centroid_lat: clat,
+                population: pop,
+            });
+            region_list.push(region_id);
+        }
+    }
+
+    // Build per-pixel region map (same country-filtered Voronoi as states).
+    let mut region_map = vec![u32::MAX; map_w * map_h];
+    let region_index: HashMap<&str, u32> = region_list.iter().enumerate()
+        .map(|(i, s)| (s.as_str(), i as u32)).collect();
+    let mut rseeds: Vec<(u32, f32, f32, u32)> = Vec::new();
+    for r in regions.values() {
+        let idx = region_index[r.id.as_str()];
+        let px = (r.centroid_lon + 180.0) / 360.0 * map_w as f32;
+        let py = (90.0 - r.centroid_lat) / 180.0 * map_h as f32;
+        let country_slug = slugify(&r.country_id.replace("country_", ""));
+        let cidx = polys.iter().position(|p| slugify(&p.name) == country_slug)
+            .map(|i| i as u32).unwrap_or(u32::MAX);
+        rseeds.push((idx, px, py, cidx));
+    }
+    let rgrid_n = 32usize;
+    let rcell_w = map_w as f32 / rgrid_n as f32;
+    let rcell_h = map_h as f32 / rgrid_n as f32;
+    let mut rgrid: Vec<Vec<u32>> = vec![Vec::new(); rgrid_n * rgrid_n];
+    for (ri, &(_, px, py, _)) in rseeds.iter().enumerate() {
+        if px == 0.0 && py == 0.0 { continue; }
+        let gx = ((px / rcell_w) as usize).min(rgrid_n - 1);
+        let gy = ((py / rcell_h) as usize).min(rgrid_n - 1);
+        rgrid[gy * rgrid_n + gx].push(ri as u32);
+    }
+    for py in 0..map_h {
+        for px in 0..map_w {
+            if !land_mask[py * map_w + px] { continue; }
+            let cm = country_map[py * map_w + px];
+            let fx = px as f32 + 0.5;
+            let fy = py as f32 + 0.5;
+            let gx = ((fx / rcell_w) as usize).min(rgrid_n - 1);
+            let gy = ((fy / rcell_h) as usize).min(rgrid_n - 1);
+            let mut best_dist = f32::MAX;
+            let mut best_ri = u32::MAX;
+            let mut radius = 0usize;
+            loop {
+                let x0 = gx.saturating_sub(radius);
+                let y0 = gy.saturating_sub(radius);
+                let x1 = (gx + radius).min(rgrid_n - 1);
+                let y1 = (gy + radius).min(rgrid_n - 1);
+                for cy in y0..=y1 {
+                    for cx in x0..=x1 {
+                        if radius > 0 && cx > x0 && cx < x1 && cy > y0 && cy < y1 { continue; }
+                        for &ri in &rgrid[cy * rgrid_n + cx] {
+                            let (_, sx, sy, sci) = rseeds[ri as usize];
+                            if cm != u32::MAX && sci != u32::MAX && sci != cm { continue; }
+                            if sx == 0.0 && sy == 0.0 { continue; }
+                            let dx = fx - sx;
+                            let dy = fy - sy;
+                            let d2 = dx*dx + dy*dy;
+                            if d2 < best_dist { best_dist = d2; best_ri = ri; }
+                        }
+                    }
+                }
+                let shell_min = (radius as f32) * rcell_w.min(rcell_h);
+                if best_ri != u32::MAX && shell_min * shell_min > best_dist { break; }
+                if radius >= rgrid_n { break; }
+                radius += 1;
+            }
+            region_map[py * map_w + px] = best_ri;
+        }
+    }
+
+    States { states, countries, regions, region_list, region_map, state_map, map_w, map_h, state_list }
 }
 
 fn scanline_fill_u32(map: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], val: u32) {
@@ -723,6 +924,29 @@ mod tests {
         for c in s.countries.values() {
             assert!(c.state_ids.len() <= 50,
                 "{} has {} states (max 50)", c.display, c.state_ids.len());
+        }
+    }
+
+    #[test]
+    fn region_count_near_400() {
+        let s = build_states();
+        assert!((s.regions.len() as i32 - 400).abs() < 50,
+            "region count {} not near 400", s.regions.len());
+        // Every region has at least 1 state.
+        for r in s.regions.values() {
+            assert!(!r.state_ids.is_empty(), "region {} has no states", r.id);
+        }
+        // Every state belongs to exactly one region.
+        let mut state_to_region: HashMap<&str, usize> = HashMap::new();
+        for r in s.regions.values() {
+            for sid in &r.state_ids {
+                *state_to_region.entry(sid).or_insert(0) += 1;
+            }
+        }
+        for st in s.states.keys() {
+            assert_eq!(state_to_region.get(st.as_str()).copied().unwrap_or(0), 1,
+                "state {} belongs to {} regions", st,
+                state_to_region.get(st.as_str()).copied().unwrap_or(0));
         }
     }
 }
