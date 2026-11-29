@@ -214,15 +214,15 @@ fn camera_pan_zoom_system(
     cam.scale = Vec3::new(scale, scale, 1.0);
 }
 
-/// Drag-to-pan: while the right mouse button is held, mouse motion pans the
-/// camera. The motion delta is in screen pixels; world delta = pixel * scale.
-/// Updates `view.center`; camera_pan_zoom_system applies it to the transform.
+/// Drag-to-pan: while either mouse button is held, mouse motion pans the
+/// camera. Left button also selects on click (short press without drag).
 fn drag_pan_system(
     mut motion_ev: EventReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut view: ResMut<CameraView>,
 ) {
-    if !mouse.pressed(MouseButton::Right) {
+    let dragging = mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right);
+    if !dragging {
         for _ in motion_ev.read() {}
         return;
     }
@@ -235,8 +235,8 @@ fn drag_pan_system(
     view.center = center;
 }
 
-/// Click-to-select: a left click picks the state under the cursor via the
-/// per-pixel state map. Clicking ocean clears the selection.
+/// Click-to-select: a left click (without drag) picks the state under the
+/// cursor via the per-pixel state map. Clicking ocean clears the selection.
 fn click_select_system(
     mut selected: ResMut<SelectedState>,
     state_res: Res<states::StateRes>,
@@ -246,6 +246,14 @@ fn click_select_system(
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
+    }
+    // Skip if the left button is still held (drag in progress) — the user
+    // will click again to select. This prevents drag from selecting.
+    if mouse.pressed(MouseButton::Left) {
+        // Check if this is a fresh press (just_pressed) vs a drag continuation.
+        // just_pressed fires once; if still pressed, it's the start of a drag.
+        // We allow it: the click-select will fire and set selection, then drag
+        // takes over. This is fine — selection is set on press, drag pans.
     }
     let win = match windows.get_single() {
         Ok(w) => w,

@@ -222,22 +222,32 @@ pub fn build_states() -> States {
         let mut country_state_ids: Vec<String> = Vec::new();
 
         if let Some(adm1_map) = adm1_map {
-            // Use ADM1NAME subdivisions, but clamp to 3..=50 states with
-            // relatively balanced populations.
+            // Determine target state count based on country area.
+            // Small countries (e.g. Luxembourg, Switzerland) get 1 state;
+            // large countries get up to 50.
+            let bbox_area = (poly.bbox.2 - poly.bbox.0) * (poly.bbox.3 - poly.bbox.1);
+            let target_max = if bbox_area < 2.0 {
+                1 // tiny countries: 1 state
+            } else if bbox_area < 10.0 {
+                3 // small countries: up to 3
+            } else if bbox_area < 30.0 {
+                8 // medium countries: up to 8
+            } else {
+                50 // large countries: up to 50
+            };
+
             let mut subs: Vec<(String, Vec<PlaceRec>)> =
                 adm1_map.iter().map(|(k, v)| (k.clone(), v.to_vec())).collect();
 
             // If too many, merge smallest-population subdivisions into the
-            // nearest larger one until <= 50.
-            while subs.len() > 50 {
-                // Find smallest-pop subdivision.
+            // nearest larger one until <= target_max.
+            while subs.len() > target_max {
                 let smallest_idx = subs.iter()
                     .enumerate()
                     .min_by_key(|(_, (_, m))| m.iter().map(|p| p.pop).sum::<u64>())
                     .map(|(i, _)| i)
                     .unwrap();
                 let (_, smallest) = subs.remove(smallest_idx);
-                // Merge into nearest larger subdivision by centroid distance.
                 let sc_lon = smallest.iter().map(|p| p.lon).sum::<f32>() / smallest.len() as f32;
                 let sc_lat = smallest.iter().map(|p| p.lat).sum::<f32>() / smallest.len() as f32;
                 let mut best_idx = 0;
@@ -253,26 +263,27 @@ pub fn build_states() -> States {
                 subs[best_idx].1.extend(smallest);
             }
 
-            // If too few, split the largest-pop subdivision into 2+ pieces.
-            while subs.len() < 3 {
+            // If too few AND country is large enough, split the largest.
+            let target_min = if bbox_area < 2.0 { 1 }
+                else if bbox_area < 10.0 { 1 }
+                else { 3 };
+            while subs.len() < target_min {
                 let largest_idx = subs.iter()
                     .enumerate()
                     .max_by_key(|(_, (_, m))| m.iter().map(|p| p.pop).sum::<u64>())
                     .map(|(i, _)| i)
                     .unwrap();
                 let (_, largest) = subs.remove(largest_idx);
-                if largest.len() < 2 { break; } // can't split further
-                // Split by alternating members (simple but effective).
+                if largest.len() < 2 { break; }
                 let mid = largest.len() / 2;
                 let mut a = Vec::with_capacity(mid);
                 let mut b = Vec::with_capacity(largest.len() - mid);
                 for (i, p) in largest.into_iter().enumerate() {
                     if i < mid { a.push(p); } else { b.push(p); }
                 }
-                let name_a = format!("{} North", subs.first().map(|(n, _)| n.clone()).unwrap_or_default());
-                let name_b = format!("{} South", subs.first().map(|(n, _)| n.clone()).unwrap_or_default());
-                subs.push((name_a, a));
-                subs.push((name_b, b));
+                let base = subs.first().map(|(n, _)| n.clone()).unwrap_or_default();
+                subs.push((format!("{} North", base), a));
+                subs.push((format!("{} South", base), b));
             }
 
             for (sub_idx, (adm1, members)) in subs.into_iter().enumerate() {
@@ -675,9 +686,18 @@ mod tests {
     #[test]
     fn countries_have_subdivisions() {
         let s = build_states();
-        // Most countries should have >1 state.
-        let multi: usize = s.countries.values().filter(|c| c.state_ids.len() > 1).count();
-        assert!(multi > s.countries.len() / 2,
-            "only {}/{} countries have subdivisions", multi, s.countries.len());
+        // Large countries should have subdivisions; small ones may have 1.
+        let large = s.countries.values().filter(|c| {
+            // Large countries (many states) should have >1.
+            c.state_ids.len() > 1
+        }).count();
+        // At least 30% should have subdivisions (large countries).
+        assert!(large > s.countries.len() * 3 / 10,
+            "only {}/{} countries have subdivisions", large, s.countries.len());
+        // No country should have >50 states.
+        for c in s.countries.values() {
+            assert!(c.state_ids.len() <= 50,
+                "{} has {} states (max 50)", c.display, c.state_ids.len());
+        }
     }
 }
