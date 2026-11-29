@@ -181,10 +181,6 @@ fn camera_pan_zoom_system(
     // At scale 0.3, 1 world unit = 0.3px, so 4096 units = 1229px.
     cam.translation = Vec3::new(center.x, center.y, 1.0);
     cam.scale = Vec3::new(scale, scale, 1.0);
-    debug_log!(
-        "camera_pan_zoom: center={:?} scale={:.4} cam.translation={:?} cam.scale={:?}",
-        center, scale, cam.translation, cam.scale
-    );
 }
 
 /// Debug overlay: shows camera/sprite state and image stats in a corner.
