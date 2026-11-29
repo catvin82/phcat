@@ -9,9 +9,9 @@ use std::sync::OnceLock;
 
 const LAND_JSON: &str = include_str!("../assets/land.json");
 
-/// Equirectangular world texture: 4096×2048 (lon -180..180, lat 90..-90).
-pub const TEX_W: u32 = 4096;
-pub const TEX_H: u32 = 2048;
+/// Equirectangular world texture: 8192×4096 (lon -180..180, lat 90..-90).
+pub const TEX_W: u32 = 8192;
+pub const TEX_H: u32 = 4096;
 
 type Ring = Vec<(f32, f32)>;
 
@@ -61,6 +61,25 @@ fn build_land_image() -> Image {
             })
             .collect();
         scanline_fill(&mut img.data, &pts, land_color);
+    }
+
+    // Draw graticule (lat/lon grid lines every 30 degrees).
+    let grid_color = [30u8, 44, 62, 255];
+    for lon in (-180..=179).step_by(30) {
+        let x = ((lon + 180) as f32 / 360.0 * TEX_W as f32) as usize;
+        let x = x.min(TEX_W as usize - 1);
+        for y in 0..TEX_H as usize {
+            let off = (y * TEX_W as usize + x) * 4;
+            img.data[off..off + 4].copy_from_slice(&grid_color);
+        }
+    }
+    for lat in (-90..=89).step_by(30) {
+        let y = ((90 - lat) as f32 / 180.0 * TEX_H as f32) as usize;
+        let y = y.min(TEX_H as usize - 1);
+        for x in 0..TEX_W as usize {
+            let off = (y * TEX_W as usize + x) * 4;
+            img.data[off..off + 4].copy_from_slice(&grid_color);
+        }
     }
 
     img
@@ -132,7 +151,8 @@ mod tests {
         let mut ocean = 0;
         let mut land = 0;
         for px in data.chunks_exact(4) {
-            if px[0] == 12 {
+            // Ocean is (12,22,38) or grid (30,44,62)
+            if px[0] == 12 || (px[0] == 30 && px[1] == 44) {
                 ocean += 1;
             } else if px[0] == 46 {
                 land += 1;

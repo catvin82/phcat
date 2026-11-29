@@ -130,7 +130,7 @@ fn setup_world(
                 worldmap::TEX_W as f32,
                 worldmap::TEX_H as f32,
             )),
-            color: Color::srgb(1.0, 0.0, 1.0), // MAGENTA debug tint
+            color: Color::WHITE,
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 0.0),
