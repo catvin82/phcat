@@ -1,11 +1,12 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
 use phcat_engine::{
-    load_world, run_turn, save_world, Ai, GameEvent, Outcome, Polity, PolityId, Region, RegionId,
-    Relation, StubAi, Terrain, ToolResult, WorldState,
+    load_world, run_turn, save_world, Ai, GameEvent, Outcome, Polity, PolityId, Relation, StubAi,
+    ToolResult, WorldState,
 };
 
 mod ui_support;
+mod worldmap;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -43,7 +44,7 @@ fn main() {
         .run();
 }
 
-/// A small starting scenario so the map is not empty on first launch.
+/// A small starting scenario so the polity list is not empty on first launch.
 fn demo_world() -> WorldState {
     let mut w = WorldState::new(0);
     w.date = "Spring 1444".to_string();
@@ -79,59 +80,6 @@ fn demo_world() -> WorldState {
         },
     ];
 
-    // A 6x4 grid of regions, each assigned to a polity or left unowned.
-    let rows = 4;
-    let cols = 6;
-    let terrain_cycle = [
-        Terrain::Plains,
-        Terrain::Forest,
-        Terrain::Hills,
-        Terrain::Urban,
-        Terrain::Mountains,
-        Terrain::Plains,
-    ];
-    let owners = [
-        Some(france.clone()),
-        Some(france.clone()),
-        Some(france.clone()),
-        Some(england.clone()),
-        None,
-        None,
-        Some(france.clone()),
-        Some(dutch.clone()),
-        Some(dutch.clone()),
-        Some(england.clone()),
-        Some(england.clone()),
-        None,
-        Some(dutch.clone()),
-        Some(dutch.clone()),
-        None,
-        None,
-        Some(england.clone()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    ];
-
-    let mut regions = Vec::new();
-    for r in 0..rows {
-        for c in 0..cols {
-            let idx = r * cols + c;
-            regions.push(Region {
-                id: RegionId(format!("region_{}_{}", r, c)),
-                owner: owners[idx].clone(),
-                terrain: terrain_cycle[idx % terrain_cycle.len()].clone(),
-                population: 40_000 + (idx as u32 * 7_919) % 260_000,
-                fortification: if idx % 5 == 0 { 2 } else { 0 },
-            });
-        }
-    }
-    w.regions = regions;
-
     w.relations = vec![
         Relation {
             a: france.clone(),
@@ -158,9 +106,9 @@ fn main_ui_style(ctx: &egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(12.0);
     style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = egui::Color32::from_rgb(24, 26, 33);
-    style.visuals.window_fill = egui::Color32::from_rgb(24, 26, 33);
-    style.visuals.extreme_bg_color = egui::Color32::from_rgb(38, 41, 51);
+    style.visuals.panel_fill = egui::Color32::from_rgb(18, 22, 30);
+    style.visuals.window_fill = egui::Color32::from_rgb(18, 22, 30);
+    style.visuals.extreme_bg_color = egui::Color32::from_rgb(30, 36, 48);
     style.visuals.selection.bg_fill = egui::Color32::from_rgb(70, 110, 180);
     style.visuals.hyperlink_color = egui::Color32::from_rgb(120, 170, 255);
     ctx.set_style(style);
@@ -178,6 +126,7 @@ fn ui_system(
     let world = &world_res.0;
     let ctx = contexts.ctx_mut();
 
+    // Top bar with title, date, round, and controls.
     egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.heading("PHCAT");
@@ -202,210 +151,82 @@ fn ui_system(
         });
     });
 
-    egui::CentralPanel::default().show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            // ---- Map panel ----
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    draw_map(ui, world);
-                    ui.add_space(8.0);
-                    draw_legend(ui, world);
+    // Fullscreen map as the central panel.
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::none()
+                .fill(egui::Color32::from_rgb(12, 16, 24))
+                .inner_margin(egui::Margin::same(0.0)),
+        )
+        .show(ctx, |ui| {
+            worldmap::draw_fullscreen_map(ui, world);
+        });
+
+    // Floating overlay panels (polities, event log) drawn on top of the map.
+    egui::Window::new("Polities")
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
+        .resizable(true)
+        .min_width(180.0)
+        .show(ctx, |ui| {
+            for polity in &world.polities {
+                let swatch = egui::Color32::from_rgb(
+                    (polity.color[0] * 255.0) as u8,
+                    (polity.color[1] * 255.0) as u8,
+                    (polity.color[2] * 255.0) as u8,
+                );
+                ui.horizontal(|ui| {
+                    ui.colored_label(swatch, "■");
+                    ui.strong(&polity.name);
                 });
-            });
+                ui.label(format!("  treasury {:.0}", polity.treasury));
+                ui.label(format!("  military {:.1}", polity.military_strength));
+                ui.add_space(4.0);
+            }
+        });
 
-            ui.add_space(8.0);
-
-            // ---- Polity list ----
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(200.0);
-                ui.heading("Polities");
-                ui.separator();
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    for polity in &world.polities {
-                        let swatch = egui::Color32::from_rgb(
-                            (polity.color[0] * 255.0) as u8,
-                            (polity.color[1] * 255.0) as u8,
-                            (polity.color[2] * 255.0) as u8,
+    egui::Window::new("Event Log")
+        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+        .resizable(true)
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    if world.events.is_empty() {
+                        ui.weak("No turns taken yet. Press Advance Turn.");
+                    }
+                    for (index, event) in world.events.iter().enumerate() {
+                        let is_selected = selected.0 == Some(index);
+                        let label = format!("Round {} — {}", event.round, event.narrative);
+                        let btn = ui.add(
+                            egui::Button::new(label).fill(if is_selected {
+                                egui::Color32::from_rgb(50, 70, 110)
+                            } else {
+                                egui::Color32::from_rgb(30, 36, 48)
+                            }),
                         );
-                        ui.horizontal(|ui| {
-                            ui.colored_label(swatch, "■");
-                            ui.strong(&polity.name);
-                        });
-                        ui.label(format!("  treasury {:.0}", polity.treasury));
-                        ui.label(format!("  military {:.1}", polity.military_strength));
-                        ui.add_space(4.0);
+                        if btn.clicked() {
+                            selected.0 = Some(index);
+                        }
                     }
                 });
-            });
 
-            ui.add_space(8.0);
-
-            // ---- Event log ----
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(360.0);
-                ui.heading("Event Log");
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        if world.events.is_empty() {
-                            ui.weak("No turns taken yet. Press Advance Turn.");
-                        }
-                        for (index, event) in world.events.iter().enumerate() {
-                            let is_selected = selected.0 == Some(index);
-                            let label = format!("Round {} — {}", event.round, event.narrative);
-                            let btn = ui.add(
-                                egui::Button::new(label)
-                                    .fill(if is_selected {
-                                        egui::Color32::from_rgb(50, 70, 110)
-                                    } else {
-                                        egui::Color32::from_rgb(38, 41, 51)
-                                    }),
-                            );
-                            if btn.clicked() {
-                                selected.0 = Some(index);
+            if let Some(index) = selected.0 {
+                if let Some(event) = world.events.get(index) {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.heading(format!("Detail — round {}", event.round));
+                    egui::ScrollArea::vertical()
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            for result in &event.results {
+                                render_result_detail(ui, result);
                             }
-                        }
-                    });
-
-                if let Some(index) = selected.0 {
-                    if let Some(event) = world.events.get(index) {
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.heading(format!("Detail — round {}", event.round));
-                        egui::ScrollArea::vertical()
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                for result in &event.results {
-                                    render_result_detail(ui, result);
-                                }
-                            });
-                    }
+                        });
                 }
-            });
+            }
         });
-    });
-}
-
-/// Draw the region grid as colored cells with borders and region labels.
-fn draw_map(ui: &mut egui::Ui, world: &WorldState) {
-    const CELL: f32 = 68.0;
-    const GAP: f32 = 3.0;
-
-    let cols = if world.regions.is_empty() {
-        0
-    } else {
-        6
-    };
-    let rows = if cols == 0 {
-        0
-    } else {
-        world.regions.len().div_ceil(cols)
-    };
-
-    ui.vertical(|ui| {
-        ui.heading("Map");
-        ui.add_space(4.0);
-
-        if world.regions.is_empty() {
-            ui.weak("No regions in this world.");
-            return;
-        }
-
-        let grid_width = cols as f32 * (CELL + GAP) - GAP;
-        let grid_height = rows as f32 * (CELL + GAP) - GAP;
-
-        let (rect, _response) =
-            ui.allocate_exact_size(egui::vec2(grid_width, grid_height), egui::Sense::hover());
-        let painter = ui.painter().clone();
-
-        let origin = rect.min;
-
-        for (idx, region) in world.regions.iter().enumerate() {
-            let r = (idx / cols) as f32;
-            let c = (idx % cols) as f32;
-            let cell = egui::Rect::from_min_size(
-                origin + egui::vec2(c * (CELL + GAP), r * (CELL + GAP)),
-                egui::vec2(CELL, CELL),
-            );
-
-            let (fill, border) = if let Some(owner_id) = &region.owner {
-                match world.polities.iter().find(|p| &p.id == owner_id) {
-                    Some(p) => {
-                        let c32 = egui::Color32::from_rgb(
-                            (p.color[0] * 255.0) as u8,
-                            (p.color[1] * 255.0) as u8,
-                            (p.color[2] * 255.0) as u8,
-                        );
-                        (c32, egui::Color32::from_rgb(
-                            (p.color[0] * 200.0) as u8,
-                            (p.color[1] * 200.0) as u8,
-                            (p.color[2] * 200.0) as u8,
-                        ))
-                    }
-                    None => (egui::Color32::from_rgb(90, 90, 100), egui::Color32::GRAY),
-                }
-            } else {
-                (egui::Color32::from_rgb(70, 72, 82), egui::Color32::from_rgb(110, 112, 122))
-            };
-
-            painter.rect_filled(cell, egui::Rounding::same(4.0), fill);
-            painter.rect_stroke(
-                cell,
-                egui::Rounding::same(4.0),
-                egui::Stroke::new(1.5_f32, border),
-            );
-
-            // Region label: short id + terrain initial.
-            let short = region
-                .id
-                .0
-                .strip_prefix("region_")
-                .unwrap_or(&region.id.0)
-                .to_string();
-            let terrain_mark = match region.terrain {
-                Terrain::Plains => "·",
-                Terrain::Forest => "♠",
-                Terrain::Hills => "⌃",
-                Terrain::Mountains => "▲",
-                Terrain::Urban => "◆",
-                Terrain::Naval => "≈",
-            };
-            painter.text(
-                cell.center(),
-                egui::Align2::CENTER_CENTER,
-                format!("{}\n{}", short, terrain_mark),
-                egui::FontId::proportional(13.0),
-                egui::Color32::WHITE,
-            );
-        }
-    });
-}
-
-fn draw_legend(ui: &mut egui::Ui, world: &WorldState) {
-    ui.vertical(|ui| {
-        ui.add_space(4.0);
-        ui.heading("Legend");
-        ui.separator();
-        for polity in &world.polities {
-            let c32 = egui::Color32::from_rgb(
-                (polity.color[0] * 255.0) as u8,
-                (polity.color[1] * 255.0) as u8,
-                (polity.color[2] * 255.0) as u8,
-            );
-            ui.horizontal(|ui| {
-                ui.colored_label(c32, "■");
-                ui.label(&polity.name);
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.colored_label(egui::Color32::from_rgb(70, 72, 82), "■");
-            ui.label("Unowned");
-        });
-        ui.add_space(6.0);
-        ui.weak("Symbols: · plains  ♠ forest  ⌃ hills\n▲ mountains  ◆ urban  ≈ naval");
-    });
 }
 
 /// System that handles Save/Load button flags by calling the engine's
@@ -503,12 +324,10 @@ mod tests {
     }
 
     #[test]
-    fn demo_world_has_regions_and_polities() {
+    fn demo_world_has_polities() {
         let w = demo_world();
         assert_eq!(w.polities.len(), 3);
-        assert_eq!(w.regions.len(), 24);
-        assert!(w.regions.iter().any(|r| r.owner.is_some()));
-        assert!(w.regions.iter().any(|r| r.owner.is_none()));
+        assert_eq!(w.relations.len(), 3);
     }
 
     #[test]
