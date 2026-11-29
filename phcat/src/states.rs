@@ -102,25 +102,50 @@ fn load_country_polys() -> Vec<CountryPoly> {
         let name = props["name"].as_str().unwrap_or("").to_string();
         let iso_a2 = props["ISO3166-1-Alpha-2"].as_str().unwrap_or("").to_string();
         let iso_a3 = props["ISO3166-1-Alpha-3"].as_str().unwrap_or("").to_string();
+        let geom_type = f["geometry"]["type"].as_str().unwrap_or("");
         let polys = f["geometry"]["coordinates"].as_array().expect("coords");
         let mut rings: Vec<Vec<(f32, f32)>> = Vec::new();
         let (mut min_lon, mut min_lat, mut max_lon, mut max_lat) =
             (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         let (mut sum_lon, mut sum_lat, mut n) = (0.0f64, 0.0f64, 0u64);
-        for poly in polys {
-            if let Some(outer) = poly.as_array().and_then(|r| r.first()) {
-                let mut ring = Vec::with_capacity(outer.as_array().map(|a| a.len()).unwrap_or(0));
-                for p in outer.as_array().expect("ring pts") {
-                    let lon = p[0].as_f64().unwrap_or(0.0) as f32;
-                    let lat = p[1].as_f64().unwrap_or(0.0) as f32;
-                    ring.push((lon, lat));
-                    if lon < min_lon { min_lon = lon; }
-                    if lon > max_lon { max_lon = lon; }
-                    if lat < min_lat { min_lat = lat; }
-                    if lat > max_lat { max_lat = lat; }
-                    sum_lon += lon as f64; sum_lat += lat as f64; n += 1;
+        // Helper closure to process one outer ring (array of [lon,lat]).
+        let process_ring = |outer: &serde_json::Value,
+                                rings: &mut Vec<Vec<(f32, f32)>>,
+                                min_lon: &mut f32,
+                                min_lat: &mut f32,
+                                max_lon: &mut f32,
+                                max_lat: &mut f32,
+                                sum_lon: &mut f64,
+                                sum_lat: &mut f64,
+                                n: &mut u64| {
+            let mut ring = Vec::with_capacity(outer.as_array().map(|a| a.len()).unwrap_or(0));
+            for p in outer.as_array().expect("ring pts") {
+                let lon = p[0].as_f64().unwrap_or(0.0) as f32;
+                let lat = p[1].as_f64().unwrap_or(0.0) as f32;
+                ring.push((lon, lat));
+                if lon < *min_lon { *min_lon = lon; }
+                if lon > *max_lon { *max_lon = lon; }
+                if lat < *min_lat { *min_lat = lat; }
+                if lat > *max_lat { *max_lat = lat; }
+                *sum_lon += lon as f64;
+                *sum_lat += lat as f64;
+                *n += 1;
+            }
+            rings.push(ring);
+        };
+        if geom_type == "Polygon" {
+            // coords = [ring][pt]; first ring is outer.
+            if let Some(outer) = polys.first() {
+                process_ring(outer, &mut rings, &mut min_lon, &mut min_lat,
+                             &mut max_lon, &mut max_lat, &mut sum_lon, &mut sum_lat, &mut n);
+            }
+        } else {
+            // MultiPolygon: coords = [poly][ring][pt]; first ring of each poly is outer.
+            for poly in polys {
+                if let Some(outer) = poly.as_array().and_then(|r| r.first()) {
+                    process_ring(outer, &mut rings, &mut min_lon, &mut min_lat,
+                                 &mut max_lon, &mut max_lat, &mut sum_lon, &mut sum_lat, &mut n);
                 }
-                rings.push(ring);
             }
         }
         if rings.is_empty() { continue; }
