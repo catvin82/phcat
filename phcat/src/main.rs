@@ -6,6 +6,31 @@ use phcat_engine::{
     ToolResult, WorldState,
 };
 
+use std::sync::OnceLock;
+
+static DEBUG_ENABLED: OnceLock<bool> = OnceLock::new();
+
+/// True when `--debug` was passed on the CLI.
+fn is_debug() -> bool {
+    *DEBUG_ENABLED.get_or_init(|| std::env::args().any(|a| a == "--debug"))
+}
+
+/// Print a debug line only when `--debug` is active. Writes to stderr AND
+/// a debug log file so it survives Bevy's console capture.
+macro_rules! debug_log {
+    ($($arg:tt)*) => {
+        if is_debug() {
+            let msg = format!("[phcat] {}", format!($($arg)*));
+            eprintln!("{}", msg);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true).append(true).open("phcat_debug.log") {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", msg);
+            }
+        }
+    };
+}
+
 mod ui_support;
 mod worldmap;
 
@@ -45,12 +70,15 @@ impl Default for CameraView {
     fn default() -> Self {
         Self {
             center: Vec2::ZERO,
-            scale: 0.05, // ~20px per degree at zoom 1
+            // 1 world unit = 1 pixel at zoom 1.0. The 4096px texture
+            // spans 4096px; we scale the camera to fit ~1200px viewport.
+            scale: 0.3,
         }
     }
 }
 
 fn main() {
+    debug_log!("phcat starting, debug={}", is_debug());
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(EguiPlugin)
@@ -65,6 +93,7 @@ fn main() {
             Update,
             (
                 camera_pan_zoom_system,
+                debug_overlay_system,
                 ui_system,
                 advance_turn_system,
                 save_load_system,
@@ -77,42 +106,46 @@ fn main() {
 fn setup_world(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
-    view: Res<CameraView>,
 ) {
-    // Camera: centered on (0,0). Scale 1.0 = 1 world unit = 1 pixel.
+    debug_log!("setup_world: building land image...");
+    let img = worldmap::land_image().clone();
+    debug_log!(
+        "setup_world: image {}x{}, {} bytes",
+        img.width(),
+        img.height(),
+        img.data.len()
+    );
+    let handle = images.add(img);
+    debug_log!("setup_world: image handle added, images.len()={}", images.len());
+
+    // Camera: centered on (0,0).
     commands.spawn(Camera2d);
 
-    // Upload the land image as a texture and spawn a sprite for it.
-    let img = worldmap::land_image().clone();
-    let handle = images.add(img);
-    // Sprite centered at origin; size in world units = texture size * scale.
-    let scale = view.scale;
+    // Sprite at world origin. custom_size = texture size (1:1 world units).
+    // Pan/zoom is done by moving/scaling the camera, not the sprite.
     commands.spawn((
         Sprite {
             image: handle,
             custom_size: Some(Vec2::new(
-                worldmap::TEX_W as f32 * scale,
-                worldmap::TEX_H as f32 * scale,
+                worldmap::TEX_W as f32,
+                worldmap::TEX_H as f32,
             )),
+            color: Color::srgb(1.0, 0.0, 1.0), // MAGENTA debug tint
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
+    debug_log!("setup_world: camera + sprite spawned");
 }
 
-/// Pan (arrow keys / WASD) and zoom (scroll) the camera + sprite together.
+/// Pan (arrow keys / WASD) and zoom (scroll) the camera.
 fn camera_pan_zoom_system(
     mut camera_q: Query<&mut Transform, With<Camera2d>>,
-    mut sprite_q: Query<&mut Transform, (With<Sprite>, Without<Camera2d>)>,
     keys: Res<ButtonInput<KeyCode>>,
     mut scroll_ev: EventReader<MouseWheel>,
     mut view: ResMut<CameraView>,
 ) {
     let mut cam = match camera_q.get_single_mut() {
-        Ok(t) => t,
-        Err(_) => return,
-    };
-    let mut spr = match sprite_q.get_single_mut() {
         Ok(t) => t,
         Err(_) => return,
     };
@@ -144,9 +177,62 @@ fn camera_pan_zoom_system(
     view.center = center;
     view.scale = scale;
 
-    // Move camera; sprite stays at origin but resizes.
+    // Move camera; scale = world units per pixel.
+    // At scale 0.3, 1 world unit = 0.3px, so 4096 units = 1229px.
     cam.translation = Vec3::new(center.x, center.y, 1.0);
-    spr.scale = Vec3::new(scale, scale, 1.0);
+    cam.scale = Vec3::new(scale, scale, 1.0);
+    debug_log!(
+        "camera_pan_zoom: center={:?} scale={:.4} cam.translation={:?} cam.scale={:?}",
+        center, scale, cam.translation, cam.scale
+    );
+}
+
+/// Debug overlay: shows camera/sprite state and image stats in a corner.
+/// Only runs when `--debug` is passed.
+fn debug_overlay_system(
+    mut contexts: EguiContexts,
+    camera_q: Query<&Transform, With<Camera2d>>,
+    sprite_q: Query<&Sprite>,
+    view: Res<CameraView>,
+    images: Res<Assets<Image>>,
+) {
+    if !is_debug() {
+        return;
+    }
+    let ctx = contexts.ctx_mut();
+    egui::Window::new("Debug")
+        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0))
+        .resizable(false)
+        .show(ctx, |ui| {
+            let cam = camera_q.get_single().ok();
+            let spr = sprite_q.get_single().ok();
+            ui.label(format!("view.scale: {:.4}", view.scale));
+            ui.label(format!("view.center: {:?}", view.center));
+            if let Some(c) = cam {
+                ui.label(format!("cam.translation: {:?}", c.translation));
+                ui.label(format!("cam.scale: {:?}", c.scale));
+            }
+            if let Some(s) = spr {
+                ui.label(format!("sprite.custom_size: {:?}", s.custom_size));
+                if let Some(img) = images.get(&s.image) {
+                    ui.label(format!(
+                        "image: {}x{}",
+                        img.width(),
+                        img.height()
+                    ));
+                    let data = &img.data;
+                    let non_zero = data.iter().filter(|&&b| b != 0).count();
+                    ui.label(format!(
+                        "image bytes: {} (non-zero: {})",
+                        data.len(),
+                        non_zero
+                    ));
+                } else {
+                    ui.label("image: NOT FOUND in Assets");
+                }
+            }
+            ui.label(format!("images loaded: {}", images.len()));
+        });
 }
 
 /// A small starting scenario so the polity list is not empty on first launch.

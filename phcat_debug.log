@@ -1,0 +1,7 @@
+[phcat] phcat starting, debug=true
+[phcat] setup_world: building land image...
+[phcat] setup_world: image 4096x2048, 33554432 bytes
+[phcat] setup_world: image handle added, images.len()=9
+[phcat] setup_world: camera + sprite spawned
+[phcat] camera_pan_zoom: center=Vec2(0.0, 0.0) scale=0.3000 cam.translation=Vec3(0.0, 0.0, 1.0) cam.scale=Vec3(0.3, 0.3, 1.0)
+[phcat] camera_pan_zoom: center=Vec2(0.0, 0.0) scale=0.3000 cam.translation=Vec3(0.0, 0.0, 1.0) cam.scale=Vec3(0.3, 0.3, 1.0)
