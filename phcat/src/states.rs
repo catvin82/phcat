@@ -66,6 +66,8 @@ pub struct States {
     pub region_list: Vec<String>,
     /// Per-pixel region assignment (u32::MAX = ocean). Built at map resolution.
     pub region_map: Vec<u32>,
+    pub rmap_w: usize,
+    pub rmap_h: usize,
     pub state_map: Vec<u32>,
     pub map_w: usize,
     pub map_h: usize,
@@ -499,7 +501,7 @@ pub fn build_states() -> States {
     // 1) Rasterize a land mask from all land rings (ocean = u32::MAX).
     // 2) Rasterize a country map (which country each land pixel belongs to).
     // 3) For each land pixel, find nearest state seed *within its country*.
-    let map_scale = 2usize;
+    let map_scale = 3usize;
     let map_w = TEX_W as usize / map_scale;
     let map_h = TEX_H as usize / map_scale;
     let mut state_map = vec![u32::MAX; map_w * map_h];
@@ -713,23 +715,27 @@ pub fn build_states() -> States {
         }
     }
 
-    // Build per-pixel region map (same country-filtered Voronoi as states).
-    let mut region_map = vec![u32::MAX; map_w * map_h];
+    // Build per-pixel region map at half the state-map resolution (cheaper;
+    // regions are coarse groupings so don't need full res).
+    let rmap_scale = 2usize;
+    let rmap_w = map_w / rmap_scale;
+    let rmap_h = map_h / rmap_scale;
+    let mut region_map = vec![u32::MAX; rmap_w * rmap_h];
     let region_index: HashMap<&str, u32> = region_list.iter().enumerate()
         .map(|(i, s)| (s.as_str(), i as u32)).collect();
     let mut rseeds: Vec<(u32, f32, f32, u32)> = Vec::new();
     for r in regions.values() {
         let idx = region_index[r.id.as_str()];
-        let px = (r.centroid_lon + 180.0) / 360.0 * map_w as f32;
-        let py = (90.0 - r.centroid_lat) / 180.0 * map_h as f32;
+        let px = (r.centroid_lon + 180.0) / 360.0 * rmap_w as f32;
+        let py = (90.0 - r.centroid_lat) / 180.0 * rmap_h as f32;
         let country_slug = slugify(&r.country_id.replace("country_", ""));
         let cidx = polys.iter().position(|p| slugify(&p.name) == country_slug)
             .map(|i| i as u32).unwrap_or(u32::MAX);
         rseeds.push((idx, px, py, cidx));
     }
     let rgrid_n = 32usize;
-    let rcell_w = map_w as f32 / rgrid_n as f32;
-    let rcell_h = map_h as f32 / rgrid_n as f32;
+    let rcell_w = rmap_w as f32 / rgrid_n as f32;
+    let rcell_h = rmap_h as f32 / rgrid_n as f32;
     let mut rgrid: Vec<Vec<u32>> = vec![Vec::new(); rgrid_n * rgrid_n];
     for (ri, &(_, px, py, _)) in rseeds.iter().enumerate() {
         if px == 0.0 && py == 0.0 { continue; }
@@ -737,10 +743,32 @@ pub fn build_states() -> States {
         let gy = ((py / rcell_h) as usize).min(rgrid_n - 1);
         rgrid[gy * rgrid_n + gx].push(ri as u32);
     }
-    for py in 0..map_h {
-        for px in 0..map_w {
-            if !land_mask[py * map_w + px] { continue; }
-            let cm = country_map[py * map_w + px];
+    // Build a coarse land+ country mask at region resolution.
+    let mut rland = vec![false; rmap_w * rmap_h];
+    for ring in land_data() {
+        if ring.len() < 3 { continue; }
+        let pts: Vec<(f32, f32)> = ring.iter().map(|(lon, lat)| {
+            let x = (lon + 180.0) / 360.0 * rmap_w as f32;
+            let y = (90.0 - lat) / 180.0 * rmap_h as f32;
+            (x, y)
+        }).collect();
+        scanline_fill_bool(&mut rland, rmap_w, rmap_h, &pts);
+    }
+    let mut rcountry = vec![u32::MAX; rmap_w * rmap_h];
+    for (pi, p) in polys.iter().enumerate() {
+        for ring in &p.rings {
+            let pts: Vec<(f32, f32)> = ring.iter().map(|(lon, lat)| {
+                let x = (lon + 180.0) / 360.0 * rmap_w as f32;
+                let y = (90.0 - lat) / 180.0 * rmap_h as f32;
+                (x, y)
+            }).collect();
+            scanline_fill_u32(&mut rcountry, rmap_w, rmap_h, &pts, pi as u32);
+        }
+    }
+    for py in 0..rmap_h {
+        for px in 0..rmap_w {
+            if !rland[py * rmap_w + px] { continue; }
+            let cm = rcountry[py * rmap_w + px];
             let fx = px as f32 + 0.5;
             let fy = py as f32 + 0.5;
             let gx = ((fx / rcell_w) as usize).min(rgrid_n - 1);
@@ -772,11 +800,11 @@ pub fn build_states() -> States {
                 if radius >= rgrid_n { break; }
                 radius += 1;
             }
-            region_map[py * map_w + px] = best_ri;
+            region_map[py * rmap_w + px] = best_ri;
         }
     }
 
-    States { states, countries, regions, region_list, region_map, state_map, map_w, map_h, state_list }
+    States { states, countries, regions, region_list, region_map, rmap_w, rmap_h, state_map, map_w, map_h, state_list }
 }
 
 fn scanline_fill_u32(map: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], val: u32) {

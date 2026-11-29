@@ -156,8 +156,8 @@ fn build_region_overlay(states: &StateRes) -> Image {
         bevy::render::render_asset::RenderAssetUsages::default(),
     );
     let s = &states.0;
-    let map_w = s.map_w;
-    let map_h = s.map_h;
+    let map_w = s.rmap_w;
+    let map_h = s.rmap_h;
     let scale = TEX_W as usize / map_w;
     let mut region_rgb: Vec<[u8; 3]> = vec![[0, 0, 0]; s.region_list.len()];
     for (i, rid) in s.region_list.iter().enumerate() {
@@ -220,12 +220,12 @@ pub fn pick_state(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
 /// Pick the region id at a texture pixel coordinate, if any.
 pub fn pick_region(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
     let s = &states.0;
-    let mx = (tex_x as usize) / (TEX_W as usize / s.map_w);
-    let my = (tex_y as usize) / (TEX_H as usize / s.map_h);
-    if mx >= s.map_w || my >= s.map_h {
+    let mx = (tex_x as usize) * s.rmap_w / TEX_W as usize;
+    let my = (tex_y as usize) * s.rmap_h / TEX_H as usize;
+    if mx >= s.rmap_w || my >= s.rmap_h {
         return None;
     }
-    let ri = s.region_map[my * s.map_w + mx];
+    let ri = s.region_map[my * s.rmap_w + mx];
     if ri == u32::MAX {
         None
     } else {

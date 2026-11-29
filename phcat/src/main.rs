@@ -291,7 +291,15 @@ fn click_select_system(
         * worldmap::TEX_H as f32) as u32;
     selected.0 = overlay::pick_state(&state_res, tex_x, tex_y);
     if is_debug() {
-        selected_region.0 = overlay::pick_region(&state_res, tex_x, tex_y);
+        // Derive the region from the selected state (not the cursor), so the
+        // panel always shows the region that actually contains the state.
+        selected_region.0 = selected.0.as_ref().and_then(|sid| {
+            state_res.0.states.get(sid).and_then(|_st| {
+                state_res.0.regions.values()
+                    .find(|r| r.state_ids.iter().any(|s| s == sid))
+                    .map(|r| r.id.clone())
+            })
+        });
     }
 }
 
