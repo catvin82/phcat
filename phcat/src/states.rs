@@ -584,7 +584,8 @@ pub fn build_states_impl(debug: bool) -> States {
     }
 
     // For each land pixel, find nearest state seed within its country.
-    for py in 0..map_h {
+    use rayon::prelude::*;
+    state_map.par_chunks_mut(map_w).enumerate().for_each(|(py, row)| {
         for px in 0..map_w {
             if !land_mask[py * map_w + px] { continue; }
             let cm = country_map[py * map_w + px];
@@ -605,10 +606,9 @@ pub fn build_states_impl(debug: bool) -> States {
                     for cx in x0..=x1 {
                         if radius > 0 && cx > x0 && cx < x1 && cy > y0 && cy < y1 { continue; }
                         for &si in &grid[cy * grid_n + cx] {
-                            // Filter: only seeds from the same country.
                             if cm != u32::MAX && state_country[si as usize] != cm { continue; }
                             let (_, sx, sy) = seeds[si as usize];
-                            if sx == 0.0 && sy == 0.0 { continue; } // empty
+                            if sx == 0.0 && sy == 0.0 { continue; }
                             let dx = fx - sx;
                             let dy = fy - sy;
                             let d2 = dx * dx + dy * dy;
@@ -621,9 +621,9 @@ pub fn build_states_impl(debug: bool) -> States {
                 if radius >= grid_n { break; }
                 radius += 1;
             }
-            state_map[py * map_w + px] = best_si;
+            row[px] = best_si;
         }
-    }
+    });
 
     // Build ~400 regions by grouping states within each country.
     // Target ~400 regions total; distribute proportionally to state count.
@@ -718,10 +718,14 @@ pub fn build_states_impl(debug: bool) -> States {
             let jitter = (g as f32 * 11.0) % 40.0 - 20.0;
             let base_hue = (c.color[0].atan2(c.color[2]).to_degrees() + jitter).rem_euclid(360.0);
             let color = hsv_to_rgb(base_hue, 0.5, 0.8);
-            // Region name = "<Direction> <Country>" based on region centroid
-            // vs country centroid.
-            let dir = direction_from(clon, clat, c.centroid_lon, c.centroid_lat);
-            let display = format!("{} {}", dir, c.display);
+            // Region name: "<Direction> <Country>" for multi-region countries;
+            // just "<Country>" for single-region countries (no direction).
+            let display = if rc == 1 {
+                c.display.clone()
+            } else {
+                let dir = direction_from(clon, clat, c.centroid_lon, c.centroid_lat);
+                format!("{} {}", dir, c.display)
+            };
             let state_ids: Vec<String> = members.iter()
                 .map(|&i| cstate_ids[i].clone()).collect();
             regions.insert(region_id.clone(), Region {
@@ -794,7 +798,7 @@ pub fn build_states_impl(debug: bool) -> States {
             scanline_fill_u32(&mut rcountry, rmap_w, rmap_h, &pts, pi as u32);
         }
     }
-    for py in 0..rmap_h {
+    region_map.par_chunks_mut(rmap_w).enumerate().for_each(|(py, row)| {
         for px in 0..rmap_w {
             if !rland[py * rmap_w + px] { continue; }
             let cm = rcountry[py * rmap_w + px];
@@ -829,9 +833,9 @@ pub fn build_states_impl(debug: bool) -> States {
                 if radius >= rgrid_n { break; }
                 radius += 1;
             }
-            region_map[py * rmap_w + px] = best_ri;
+            row[px] = best_ri;
         }
-    }
+    });
     } // end if debug
 
     States { states, countries, regions, region_list, region_map, rmap_w, rmap_h, state_map, map_w, map_h, state_list }
