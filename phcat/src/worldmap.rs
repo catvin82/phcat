@@ -109,17 +109,20 @@ pub fn draw_fullscreen_map(ui: &mut egui::Ui, world: &WorldState) {
             continue;
         }
         let pts: Vec<egui::Pos2> = ring.iter().map(|(lon, lat)| project(*lon, *lat)).collect();
-        // Fill using a closed shape; stroke the coastline.
+        // Stroke the coastline.
         let shape = egui::Shape::closed_line(pts.clone(), land_stroke);
         painter.add(shape);
-        // Simple fill via convex-ish polygon fan (good enough for landmasses at this scale).
-        if pts.len() >= 3 {
-            let fill_shape = egui::Shape::convex_polygon(
-                pts,
-                land_color,
-                egui::Stroke::NONE,
-            );
-            painter.add(fill_shape);
+        // Fill via ear-clipping triangulation so concave landmasses
+        // (Afroeurasia) render correctly instead of as convex blobs.
+        let indices = ear_clip(&pts);
+        for tri in indices.chunks(3) {
+            if tri.len() == 3 {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![pts[tri[0]], pts[tri[1]], pts[tri[2]]],
+                    land_color,
+                    egui::Stroke::NONE,
+                ));
+            }
         }
     }
 
@@ -191,6 +194,107 @@ pub fn draw_fullscreen_map(ui: &mut egui::Ui, world: &WorldState) {
     );
 }
 
+/// Ear-clipping triangulation for a simple polygon (returns triangle indices).
+///
+/// O(n²) but fine for the ~80-point rings we use. Returns an empty vec if
+/// triangulation fails (e.g. self-intersecting ring).
+fn ear_clip(poly: &[egui::Pos2]) -> Vec<usize> {
+    let n = poly.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    // Work on a mutable index list; remove ears until 3 remain.
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut tris = Vec::with_capacity(n * 2);
+    let mut guard = 0;
+    while idx.len() > 3 && guard < n * n {
+        guard += 1;
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let prev = idx[(i + m - 1) % m];
+            let cur = idx[i];
+            let next = idx[(i + 1) % m];
+            let a = poly[prev];
+            let b = poly[cur];
+            let c = poly[next];
+            // Convex if cross product has consistent sign (CCW polygon).
+            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if cross <= 0.0 {
+                continue; // reflex or collinear, skip
+            }
+            // No other vertex inside triangle abc?
+            let mut ear = true;
+            for &j in &idx {
+                if j == prev || j == cur || j == next {
+                    continue;
+                }
+                if point_in_tri(poly[j], a, b, c) {
+                    ear = false;
+                    break;
+                }
+            }
+            if ear {
+                tris.push(prev);
+                tris.push(cur);
+                tris.push(next);
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break; // no ear found; bail with what we have
+        }
+    }
+    if idx.len() == 3 {
+        tris.push(idx[0]);
+        tris.push(idx[1]);
+        tris.push(idx[2]);
+    }
+    tris
+}
+
+fn point_in_tri(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> bool {
+    let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+    let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+    let d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
 /// Silence dead-code warning for the Bevy import used only for type inference.
 #[allow(dead_code)]
 fn _bevy_marker(_: Transform) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ear_clip_triangulates_concave_polygon() {
+        // A concave "L" shape: ear clipping must produce n-2 = 4 triangles.
+        let poly = vec![
+            egui::pos2(0.0, 0.0),
+            egui::pos2(4.0, 0.0),
+            egui::pos2(4.0, 1.0),
+            egui::pos2(1.0, 1.0),
+            egui::pos2(1.0, 4.0),
+            egui::pos2(0.0, 4.0),
+        ];
+        let tris = ear_clip(&poly);
+        assert_eq!(tris.len(), 4 * 3, "n-2 triangles for n=6");
+    }
+
+    #[test]
+    fn ear_clip_handles_triangle() {
+        let poly = vec![
+            egui::pos2(0.0, 0.0),
+            egui::pos2(1.0, 0.0),
+            egui::pos2(0.0, 1.0),
+        ];
+        let tris = ear_clip(&poly);
+        assert_eq!(tris.len(), 3);
+    }
+}
