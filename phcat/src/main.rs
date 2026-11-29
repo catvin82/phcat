@@ -191,7 +191,7 @@ fn camera_pan_zoom_system(
     }
 
     // Keyboard pan, speed proportional to scale.
-    let pan_speed = 400.0 * scale;
+    let pan_speed = 120.0 * scale;
     if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
         center.x -= pan_speed;
     }
@@ -229,8 +229,8 @@ fn drag_pan_system(
     let scale = view.scale;
     let mut center = view.center;
     for ev in motion_ev.read() {
-        center.x -= ev.delta.x * scale;
-        center.y += ev.delta.y * scale;
+        center.x -= ev.delta.x * scale * 0.3;
+        center.y += ev.delta.y * scale * 0.3;
     }
     view.center = center;
 }
