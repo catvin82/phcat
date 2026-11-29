@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
+use bevy::input::mouse::MouseWheel;
 use phcat_engine::{
     load_world, run_turn, save_world, Ai, GameEvent, Outcome, Polity, PolityId, Relation, StubAi,
     ToolResult, WorldState,
@@ -31,6 +32,24 @@ struct SaveLoadFlags {
     load: bool,
 }
 
+/// Camera pan/zoom state.
+#[derive(Resource)]
+struct CameraView {
+    /// World-space center (lon, lat).
+    center: Vec2,
+    /// Zoom: world units per screen pixel.
+    scale: f32,
+}
+
+impl Default for CameraView {
+    fn default() -> Self {
+        Self {
+            center: Vec2::ZERO,
+            scale: 0.05, // ~20px per degree at zoom 1
+        }
+    }
+}
+
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
@@ -39,9 +58,95 @@ fn main() {
         .insert_resource(AiRes(Box::new(StubAi)))
         .insert_resource(SelectedEvent::default())
         .insert_resource(SaveLoadFlags::default())
+        .insert_resource(CameraView::default())
         .add_event::<AdvanceTurn>()
-        .add_systems(Update, (ui_system, advance_turn_system, save_load_system))
+        .add_systems(Startup, setup_world)
+        .add_systems(
+            Update,
+            (
+                camera_pan_zoom_system,
+                ui_system,
+                advance_turn_system,
+                save_load_system,
+            ),
+        )
         .run();
+}
+
+/// Spawn the camera and the land sprite.
+fn setup_world(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    view: Res<CameraView>,
+) {
+    // Camera: centered on (0,0). Scale 1.0 = 1 world unit = 1 pixel.
+    commands.spawn(Camera2d);
+
+    // Upload the land image as a texture and spawn a sprite for it.
+    let img = worldmap::land_image().clone();
+    let handle = images.add(img);
+    // Sprite centered at origin; size in world units = texture size * scale.
+    let scale = view.scale;
+    commands.spawn((
+        Sprite {
+            image: handle,
+            custom_size: Some(Vec2::new(
+                worldmap::TEX_W as f32 * scale,
+                worldmap::TEX_H as f32 * scale,
+            )),
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 0.0, 0.0),
+    ));
+}
+
+/// Pan (arrow keys / WASD) and zoom (scroll) the camera + sprite together.
+fn camera_pan_zoom_system(
+    mut camera_q: Query<&mut Transform, With<Camera2d>>,
+    mut sprite_q: Query<&mut Transform, (With<Sprite>, Without<Camera2d>)>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut scroll_ev: EventReader<MouseWheel>,
+    mut view: ResMut<CameraView>,
+) {
+    let mut cam = match camera_q.get_single_mut() {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let mut spr = match sprite_q.get_single_mut() {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+
+    let mut center = view.center;
+    let mut scale = view.scale;
+
+    // Zoom via scroll.
+    for ev in scroll_ev.read() {
+        let factor = (ev.y * 0.05).exp();
+        scale = (scale / factor).clamp(0.01, 5.0);
+    }
+
+    // Keyboard pan, speed proportional to scale.
+    let pan_speed = 400.0 * scale;
+    if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
+        center.x -= pan_speed;
+    }
+    if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
+        center.x += pan_speed;
+    }
+    if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
+        center.y += pan_speed;
+    }
+    if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
+        center.y -= pan_speed;
+    }
+
+    view.center = center;
+    view.scale = scale;
+
+    // Move camera; sprite stays at origin but resizes.
+    cam.translation = Vec3::new(center.x, center.y, 1.0);
+    spr.scale = Vec3::new(scale, scale, 1.0);
 }
 
 /// A small starting scenario so the polity list is not empty on first launch.
@@ -110,11 +215,10 @@ fn main_ui_style(ctx: &egui::Context) {
     style.visuals.window_fill = egui::Color32::from_rgb(18, 22, 30);
     style.visuals.extreme_bg_color = egui::Color32::from_rgb(30, 36, 48);
     style.visuals.selection.bg_fill = egui::Color32::from_rgb(70, 110, 180);
-    style.visuals.hyperlink_color = egui::Color32::from_rgb(120, 170, 255);
     ctx.set_style(style);
 }
 
-/// System that draws the UI and handles button clicks.
+/// System that draws the UI overlay and handles button clicks.
 fn ui_system(
     world_res: Res<WorldRes>,
     mut contexts: EguiContexts,
@@ -126,7 +230,6 @@ fn ui_system(
     let world = &world_res.0;
     let ctx = contexts.ctx_mut();
 
-    // Top bar with title, date, round, and controls.
     egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.heading("PHCAT");
@@ -151,20 +254,8 @@ fn ui_system(
         });
     });
 
-    // Fullscreen map as the central panel.
-    egui::CentralPanel::default()
-        .frame(
-            egui::Frame::none()
-                .fill(egui::Color32::from_rgb(12, 16, 24))
-                .inner_margin(egui::Margin::same(0.0)),
-        )
-        .show(ctx, |ui| {
-            worldmap::draw_fullscreen_map(ui, world);
-        });
-
-    // Floating overlay panels (polities, event log) drawn on top of the map.
     egui::Window::new("Polities")
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
         .resizable(true)
         .min_width(180.0)
         .show(ctx, |ui| {
@@ -185,7 +276,7 @@ fn ui_system(
         });
 
     egui::Window::new("Event Log")
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
         .resizable(true)
         .default_width(360.0)
         .show(ctx, |ui| {
