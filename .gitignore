@@ -1,5 +1,5 @@
 /target
 /phcat_save.json
-*.Zone.Identifier
+*Zone.Identifier
 /.agent-teams/
 /phcat_debug.log
