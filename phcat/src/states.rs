@@ -134,6 +134,7 @@ fn load_country_polys() -> Vec<CountryPoly> {
     out
 }
 
+#[derive(Clone)]
 struct PlaceRec {
     adm0: String,
     adm1: String,
@@ -215,9 +216,61 @@ pub fn build_states() -> States {
         let mut country_state_ids: Vec<String> = Vec::new();
 
         if let Some(adm1_map) = adm1_map {
-            // Use ADM1NAME subdivisions.
-            for (sub_idx, (adm1, members)) in adm1_map.iter().enumerate() {
-                let sub_slug = slugify(adm1);
+            // Use ADM1NAME subdivisions, but clamp to 3..=50 states with
+            // relatively balanced populations.
+            let mut subs: Vec<(String, Vec<PlaceRec>)> =
+                adm1_map.iter().map(|(k, v)| (k.clone(), v.to_vec())).collect();
+
+            // If too many, merge smallest-population subdivisions into the
+            // nearest larger one until <= 50.
+            while subs.len() > 50 {
+                // Find smallest-pop subdivision.
+                let smallest_idx = subs.iter()
+                    .enumerate()
+                    .min_by_key(|(_, (_, m))| m.iter().map(|p| p.pop).sum::<u64>())
+                    .map(|(i, _)| i)
+                    .unwrap();
+                let (_, smallest) = subs.remove(smallest_idx);
+                // Merge into nearest larger subdivision by centroid distance.
+                let sc_lon = smallest.iter().map(|p| p.lon).sum::<f32>() / smallest.len() as f32;
+                let sc_lat = smallest.iter().map(|p| p.lat).sum::<f32>() / smallest.len() as f32;
+                let mut best_idx = 0;
+                let mut best_dist = f32::MAX;
+                for (i, (_, m)) in subs.iter().enumerate() {
+                    let clon = m.iter().map(|p| p.lon).sum::<f32>() / m.len() as f32;
+                    let clat = m.iter().map(|p| p.lat).sum::<f32>() / m.len() as f32;
+                    let dx = sc_lon - clon;
+                    let dy = sc_lat - clat;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best_dist { best_dist = d2; best_idx = i; }
+                }
+                subs[best_idx].1.extend(smallest);
+            }
+
+            // If too few, split the largest-pop subdivision into 2+ pieces.
+            while subs.len() < 3 {
+                let largest_idx = subs.iter()
+                    .enumerate()
+                    .max_by_key(|(_, (_, m))| m.iter().map(|p| p.pop).sum::<u64>())
+                    .map(|(i, _)| i)
+                    .unwrap();
+                let (_, largest) = subs.remove(largest_idx);
+                if largest.len() < 2 { break; } // can't split further
+                // Split by alternating members (simple but effective).
+                let mid = largest.len() / 2;
+                let mut a = Vec::with_capacity(mid);
+                let mut b = Vec::with_capacity(largest.len() - mid);
+                for (i, p) in largest.into_iter().enumerate() {
+                    if i < mid { a.push(p); } else { b.push(p); }
+                }
+                let name_a = format!("{} North", subs.first().map(|(n, _)| n.clone()).unwrap_or_default());
+                let name_b = format!("{} South", subs.first().map(|(n, _)| n.clone()).unwrap_or_default());
+                subs.push((name_a, a));
+                subs.push((name_b, b));
+            }
+
+            for (sub_idx, (adm1, members)) in subs.into_iter().enumerate() {
+                let sub_slug = slugify(&adm1);
                 let state_id = format!("state_{}_{}", country_slug, sub_slug);
                 let seed = members.iter().max_by_key(|p| p.pop).unwrap();
                 let pop: u64 = members.iter().map(|p| p.pop).sum();
@@ -375,7 +428,8 @@ pub fn build_states() -> States {
 
     // Build per-pixel state map at 1/4 resolution.
     // 1) Rasterize a land mask from all land rings (ocean = u32::MAX).
-    // 2) For each land pixel, find nearest state seed within its country.
+    // 2) Rasterize a country map (which country each land pixel belongs to).
+    // 3) For each land pixel, find nearest state seed *within its country*.
     let map_scale = 4usize;
     let map_w = TEX_W as usize / map_scale;
     let map_h = TEX_H as usize / map_scale;
@@ -393,15 +447,36 @@ pub fn build_states() -> States {
         scanline_fill_bool(&mut land_mask, map_w, map_h, &pts);
     }
 
+    // Country map: for each land pixel, which country (index into polys) owns it.
+    // We rasterize each country's polygons with its index.
+    let mut country_map = vec![u32::MAX; map_w * map_h];
+    for (pi, p) in polys.iter().enumerate() {
+        for ring in &p.rings {
+            let pts: Vec<(f32, f32)> = ring.iter().map(|(lon, lat)| {
+                let x = (lon + 180.0) / 360.0 * map_w as f32;
+                let y = (90.0 - lat) / 180.0 * map_h as f32;
+                (x, y)
+            }).collect();
+            scanline_fill_u32(&mut country_map, map_w, map_h, &pts, pi as u32);
+        }
+    }
+
     // State seeds in map pixel coords, indexed by state index.
     let state_index: HashMap<&str, u32> = state_list.iter().enumerate()
         .map(|(i, s)| (s.as_str(), i as u32)).collect();
     let mut seeds: Vec<(u32, f32, f32)> = vec![(u32::MAX, 0.0, 0.0); state_list.len()];
+    // Map each state to its country index for filtering.
+    let mut state_country: Vec<u32> = vec![u32::MAX; state_list.len()];
     for st in states.values() {
         let idx = state_index[st.id.as_str()] as usize;
         let px = (st.centroid_lon + 180.0) / 360.0 * map_w as f32;
         let py = (90.0 - st.centroid_lat) / 180.0 * map_h as f32;
         seeds[idx] = (idx as u32, px, py);
+        // Find country index for this state.
+        let country_slug = slugify(&st.country_id.replace("country_", ""));
+        if let Some(pi) = polys.iter().position(|p| slugify(&p.name) == country_slug) {
+            state_country[idx] = pi as u32;
+        }
     }
 
     // Grid-bucket seeds: store state indices.
@@ -416,10 +491,11 @@ pub fn build_states() -> States {
         grid[gy * grid_n + gx].push(si as u32);
     }
 
-    // For each land pixel, find nearest state seed via expanding grid search.
+    // For each land pixel, find nearest state seed within its country.
     for py in 0..map_h {
         for px in 0..map_w {
             if !land_mask[py * map_w + px] { continue; }
+            let cm = country_map[py * map_w + px];
             let fx = px as f32 + 0.5;
             let fy = py as f32 + 0.5;
             let gx = ((fx / cell_w) as usize).min(grid_n - 1);
@@ -437,6 +513,8 @@ pub fn build_states() -> States {
                     for cx in x0..=x1 {
                         if radius > 0 && cx > x0 && cx < x1 && cy > y0 && cy < y1 { continue; }
                         for &si in &grid[cy * grid_n + cx] {
+                            // Filter: only seeds from the same country.
+                            if cm != u32::MAX && state_country[si as usize] != cm { continue; }
                             let (_, sx, sy) = seeds[si as usize];
                             if sx == 0.0 && sy == 0.0 { continue; } // empty
                             let dx = fx - sx;
@@ -456,6 +534,32 @@ pub fn build_states() -> States {
     }
 
     States { states, countries, state_map, map_w, map_h, state_list }
+}
+
+fn scanline_fill_u32(map: &mut [u32], w: usize, h: usize, pts: &[(f32, f32)], val: u32) {
+    let min_y = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32;
+    let max_y = pts.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
+    for y in min_y..=max_y {
+        if y < 0 || y >= h as i32 { continue; }
+        let mut xs: Vec<i32> = Vec::new();
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            if (a.1 <= y as f32 && b.1 > y as f32) || (b.1 <= y as f32 && a.1 > y as f32) {
+                let t = (y as f32 - a.1) / (b.1 - a.1);
+                xs.push((a.0 + t * (b.0 - a.0)) as i32);
+            }
+        }
+        xs.sort_unstable();
+        let mut i = 0;
+        while i + 1 < xs.len() {
+            let x0 = xs[i].max(0) as usize;
+            let x1 = (xs[i + 1] as usize).min(w - 1);
+            for x in x0..=x1 { map[y as usize * w + x] = val; }
+            i += 2;
+        }
+    }
 }
 
 fn scanline_fill_bool(mask: &mut [bool], w: usize, h: usize, pts: &[(f32, f32)]) {
