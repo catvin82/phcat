@@ -12,28 +12,62 @@ use crate::states::StateRes;
 use crate::{AdvanceTurn, SaveLoadFlags, SelectedEvent, SelectedRegion, SelectedState, WorldRes};
 
 /// Material 3 dark baseline colors.
+///
+/// Token names and values follow HUD_STYLE_GUIDE.md §2 (baseline dark scheme,
+/// seed `#6750A4`). Add new UI with these, not raw hex.
 pub mod m3 {
     use super::Color32;
+
+    // Surfaces. Alpha is applied by `md3_frame`, not baked in here.
     pub const SURFACE: Color32 = Color32::from_rgb(20, 18, 24);
     pub const SURFACE_CONTAINER: Color32 = Color32::from_rgb(33, 31, 38);
+    pub const SURFACE_CONTAINER_HIGH: Color32 = Color32::from_rgb(43, 41, 48);
     pub const SURFACE_LOWEST: Color32 = Color32::from_rgb(15, 13, 19);
+
+    // Content.
     pub const ON_SURFACE: Color32 = Color32::from_rgb(230, 224, 233);
     pub const ON_SURFACE_VARIANT: Color32 = Color32::from_rgb(202, 196, 208);
+
+    // Primary / secondary / tertiary roles.
     pub const PRIMARY: Color32 = Color32::from_rgb(208, 188, 255);
     pub const ON_PRIMARY: Color32 = Color32::from_rgb(56, 30, 114);
+    pub const PRIMARY_CONTAINER: Color32 = Color32::from_rgb(79, 55, 139);
+    pub const ON_PRIMARY_CONTAINER: Color32 = Color32::from_rgb(234, 221, 255);
+    pub const SECONDARY_CONTAINER: Color32 = Color32::from_rgb(74, 68, 88);
+    pub const ON_SECONDARY_CONTAINER: Color32 = Color32::from_rgb(232, 222, 248);
+    pub const TERTIARY: Color32 = Color32::from_rgb(239, 184, 200);
+
+    // Status.
+    pub const ERROR: Color32 = Color32::from_rgb(242, 184, 181);
+    pub const ERROR_CONTAINER: Color32 = Color32::from_rgb(140, 29, 24);
+
+    // Outlines.
+    pub const OUTLINE: Color32 = Color32::from_rgb(147, 143, 153);
     pub const OUTLINE_VARIANT: Color32 = Color32::from_rgb(73, 69, 79);
 }
 
 /// Apply the MD3 base style to the egui context.
 pub fn apply_style(ctx: &egui::Context) {
     let mut s = (*ctx.style()).clone();
+    // §6: 4dp grid.
     s.spacing.item_spacing = egui::vec2(8.0, 6.0);
     s.spacing.window_margin = Margin::same(12.0);
     s.visuals.dark_mode = true;
     s.visuals.panel_fill = m3::SURFACE;
     s.visuals.window_fill = m3::SURFACE_CONTAINER;
     s.visuals.window_stroke = Stroke::new(1.0f32, m3::OUTLINE_VARIANT);
+    // §4: buttons = small (8), cards/windows = medium (12).
     s.visuals.widgets.inactive.rounding = Rounding::same(8.0);
+    s.visuals.widgets.hovered.rounding = Rounding::same(8.0);
+    s.visuals.widgets.active.rounding = Rounding::same(8.0);
+
+    // §5 state layers: hover/pressed surface the widget toward
+    // `surface_container_high` so interactive elements read as interactive.
+    s.visuals.widgets.hovered.bg_fill = m3::SURFACE_CONTAINER_HIGH;
+    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0f32, m3::OUTLINE);
+    s.visuals.widgets.active.bg_fill = m3::PRIMARY_CONTAINER;
+    s.visuals.widgets.active.bg_stroke = Stroke::new(1.0f32, m3::PRIMARY);
+
     ctx.set_style(s);
 }
 
@@ -76,32 +110,39 @@ pub fn top_bar(
         .collapsible(false)
         .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
+            ui.set_min_height(48.0); // §7: top bar is 48dp.
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(
                     egui::RichText::new("PHCAT").font(FontId::proportional(18.0)).color(m3::ON_SURFACE),
                 ));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(&world.date).color(m3::ON_SURFACE_VARIANT));
-                ui.label(egui::RichText::new(format!("Round {}", world.round)).color(m3::ON_SURFACE_VARIANT));
+                // §2: tertiary is the accent role, used for the round counter.
+                ui.label(
+                    egui::RichText::new(format!("Round {}", world.round))
+                        .color(m3::TERTIARY),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 8dp min height per §7 "Buttons", so the gear is clickable.
+                    let btn_h = 32.0;
                     if ui.add(egui::Button::new(
                         egui::RichText::new("Load").color(m3::PRIMARY),
-                    ).frame(false)).clicked() {
+                    ).frame(false).min_size(egui::vec2(0.0, btn_h))).clicked() {
                         flags.load = true;
                     }
                     if ui.add(egui::Button::new(
                         egui::RichText::new("Save").color(m3::PRIMARY),
-                    ).frame(false)).clicked() {
+                    ).frame(false).min_size(egui::vec2(0.0, btn_h))).clicked() {
                         flags.save = true;
                     }
                     if ui.add(egui::Button::new(
                         egui::RichText::new("Advance Turn").color(m3::ON_PRIMARY),
-                    ).fill(m3::PRIMARY)).clicked() {
+                    ).fill(m3::PRIMARY).min_size(egui::vec2(0.0, btn_h))).clicked() {
                         advance_events.send(AdvanceTurn);
                     }
                     if ui.add(egui::Button::new(
                         egui::RichText::new("⚙").color(m3::ON_SURFACE_VARIANT),
-                    ).frame(false)).clicked() {
+                    ).frame(false).min_size(egui::vec2(btn_h, btn_h))).clicked() {
                         flags.settings = true;
                     }
                 });
@@ -318,4 +359,401 @@ pub fn event_log_panel(
                 }
             }
         });
+}
+
+/// A tool the player can invoke, with the fields the engine needs.
+///
+/// This mirrors the "AI provides" blocks in TOOL_SYSTEM.md, but the player fills
+/// them in. Only a useful subset of the 20 tools is exposed: the ones that make
+/// sense as a direct player action rather than something an AI narrates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerTool {
+    /// `resolve_diplomacy` — propose an agreement to another polity.
+    Diplomacy,
+    /// `resolve_trade` — open trade with another polity.
+    Trade,
+    /// `resolve_combat` — attack a neighbouring region.
+    Combat,
+    /// `resolve_economy` — adjust domestic policy.
+    Economy,
+    /// `resolve_reform` — attempt a domestic reform.
+    Reform,
+}
+
+impl PlayerTool {
+    pub const ALL: [PlayerTool; 5] = [
+        PlayerTool::Diplomacy,
+        PlayerTool::Trade,
+        PlayerTool::Combat,
+        PlayerTool::Economy,
+        PlayerTool::Reform,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayerTool::Diplomacy => "Diplomacy",
+            PlayerTool::Trade => "Trade",
+            PlayerTool::Combat => "Combat",
+            PlayerTool::Economy => "Economy",
+            PlayerTool::Reform => "Reform",
+        }
+    }
+
+    /// The `ToolKind` this maps to.
+    pub fn tool_kind(self) -> phcat_engine::ToolKind {
+        use phcat_engine::ToolKind;
+        match self {
+            PlayerTool::Diplomacy => ToolKind::ResolveDiplomacy,
+            PlayerTool::Trade => ToolKind::ResolveTrade,
+            PlayerTool::Combat => ToolKind::ResolveCombat,
+            PlayerTool::Economy => ToolKind::ResolveEconomy,
+            PlayerTool::Reform => ToolKind::ResolveReform,
+        }
+    }
+}
+
+/// Everything the player has dialled into the action panel.
+#[derive(Debug, Clone, Default)]
+pub struct ActionDraft {
+    pub tool: PlayerTool,
+    /// Target polity id (diplomacy/trade/combat).
+    pub target: String,
+    /// Target region id (combat).
+    pub region: String,
+    /// Qualitative strength / volume / impact, as a string the engine validates.
+    pub level: String,
+    /// Free-text description shown in the event log.
+    pub note: String,
+}
+
+impl Default for PlayerTool {
+    fn default() -> Self {
+        PlayerTool::Diplomacy
+    }
+}
+
+/// Action panel: pick a tool, fill its context, queue it for the next turn.
+///
+/// This is what makes the game playable *during* a turn. Before it, the only
+/// verb was Advance Turn, and with no queued actions the engine resolved
+/// nothing — hence "an uneventful turn".
+///
+/// Takes a `PlayerQueue` handle rather than a `Vec` so the panel can enqueue
+/// directly; the engine drains the same queue when the turn runs.
+pub fn action_panel(
+    ctx: &egui::Context,
+    world: &WorldRes,
+    draft: &mut ActionDraft,
+    queue: phcat_engine::PlayerQueue,
+    opacity: f32,
+) {
+    egui::Window::new("Actions")
+        .default_pos([12.0, 210.0])
+        .resizable(true)
+        .min_width(260.0)
+        .frame(md3_frame(ctx, opacity))
+        .show(ctx, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Issue an action")
+                        .font(FontId::proportional(16.0))
+                        .color(m3::ON_SURFACE),
+                ),
+            );
+            ui.add_space(4.0);
+
+            // Tool picker as a row of chips (§7 Chips).
+            ui.horizontal_wrapped(|ui| {
+                for tool in PlayerTool::ALL {
+                    let selected = draft.tool == tool;
+                    let bg = if selected {
+                        m3::PRIMARY_CONTAINER
+                    } else {
+                        m3::SECONDARY_CONTAINER
+                    };
+                    let fg = if selected {
+                        m3::ON_PRIMARY_CONTAINER
+                    } else {
+                        m3::ON_SECONDARY_CONTAINER
+                    };
+                    let btn = ui.add(
+                        egui::Button::new(egui::RichText::new(tool.label()).color(fg))
+                            .fill(bg)
+                            .min_size(egui::vec2(0.0, 24.0)),
+                    );
+                    if btn.clicked() {
+                        draft.tool = tool;
+                        // Each tool has its own vocabulary; reset the level so
+                        // a stale value can't silently fail validation.
+                        draft.level = default_level(tool).to_string();
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+
+            // Target pickers, per tool.
+            match draft.tool {
+                PlayerTool::Diplomacy | PlayerTool::Trade => {
+                    polity_combo(ui, "To", &mut draft.target, world);
+                }
+                PlayerTool::Combat => {
+                    polity_combo(ui, "Enemy", &mut draft.target, world);
+                    region_combo(ui, "Region", &mut draft.region, world);
+                }
+                PlayerTool::Economy | PlayerTool::Reform => {
+                    polity_combo(ui, "Polity", &mut draft.target, world);
+                }
+            }
+
+            level_combo(ui, draft);
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Note").color(m3::ON_SURFACE_VARIANT));
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.note)
+                    .hint_text("What happens (shown in the event log)")
+                    .desired_width(f32::INFINITY),
+            );
+
+            ui.add_space(8.0);
+            let can_queue = !draft.target.is_empty();
+            let btn = ui.add_enabled(
+                can_queue,
+                egui::Button::new(
+                    egui::RichText::new("Queue action").color(m3::ON_PRIMARY),
+                )
+                .fill(m3::PRIMARY)
+                .min_size(egui::vec2(0.0, 32.0)),
+            );
+            if btn.clicked() {
+                if let Some(call) = build_call(draft, world) {
+                    queue.enqueue(call);
+                }
+            }
+
+                let queued_count = queue.len();
+            if queued_count > 0 {
+                ui.add_space(6.0);
+                // Tonal banner (§7): error_container behind the queue count, so
+                // pending actions read as "not yet committed".
+                egui::Frame::none()
+                    .fill(m3::ERROR_CONTAINER)
+                    .rounding(Rounding::same(4.0))
+                    .inner_margin(Margin::symmetric(8.0, 4.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} queued for next turn",
+                                queued_count
+                            ))
+                            .color(m3::ERROR),
+                        );
+                    });
+                // Destructive: §7 Outlined/Text button, ERROR label.
+                let clear = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new("Clear queue").color(m3::ERROR),
+                    )
+                    .frame(false)
+                    .min_size(egui::vec2(0.0, 24.0)),
+                );
+                if clear.clicked() {
+                    queue.clear();
+                }
+            }
+        });
+}
+
+/// The default qualitative level for a tool, matching its stage-3 vocabulary.
+fn default_level(tool: PlayerTool) -> &'static str {
+    match tool {
+        PlayerTool::Diplomacy => "moderate",
+        PlayerTool::Trade => "moderate",
+        PlayerTool::Combat => "moderate",
+        PlayerTool::Economy => "moderate",
+        PlayerTool::Reform => "moderate",
+    }
+}
+
+/// The valid levels for a tool, from its TOOL_SYSTEM.md vocabulary.
+fn levels_for(tool: PlayerTool) -> &'static [&'static str] {
+    match tool {
+        PlayerTool::Diplomacy => &["low", "moderate", "high", "decisive"],
+        PlayerTool::Trade => &["minimal", "moderate", "substantial", "exclusive"],
+        PlayerTool::Combat => &["weak", "moderate", "strong", "overwhelming"],
+        PlayerTool::Economy => &["minor", "moderate", "significant", "catastrophic"],
+        PlayerTool::Reform => &["minimal", "moderate", "radical", "revolutionary"],
+    }
+}
+
+/// A labelled combo listing the world's polities by id.
+fn polity_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &WorldRes) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(m3::ON_SURFACE_VARIANT));
+        egui::ComboBox::from_id_salt(format!("polity_{label}"))
+            .selected_text(if value.is_empty() {
+                "(choose)".to_owned()
+            } else {
+                value.clone()
+            })
+            .show_ui(ui, |ui| {
+                // Sorted for a stable list between frames.
+                let mut polities: Vec<&phcat_engine::Polity> =
+                    world.0.polities.iter().collect();
+                polities.sort_by(|a, b| a.name.cmp(&b.name));
+                for p in polities {
+                    ui.selectable_value(value, p.id.0.clone(), &p.name);
+                }
+            });
+    });
+}
+
+/// A labelled combo listing regions, filtered to the selected polity if any.
+fn region_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &WorldRes) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).color(m3::ON_SURFACE_VARIANT));
+        egui::ComboBox::from_id_salt(format!("region_{label}"))
+            .selected_text(if value.is_empty() {
+                "(choose)".to_owned()
+            } else {
+                value.clone()
+            })
+            .show_ui(ui, |ui| {
+                let mut regions: Vec<&phcat_engine::Region> =
+                    world.0.regions.iter().collect();
+                regions.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+                for r in regions {
+                    ui.selectable_value(value, r.id.0.clone(), &r.id.0);
+                }
+            });
+    });
+}
+
+/// The qualitative-level combo for the selected tool.
+fn level_combo(ui: &mut egui::Ui, draft: &mut ActionDraft) {
+    let levels = levels_for(draft.tool);
+    // If the current value isn't valid for this tool, snap to the first.
+    if !levels.contains(&draft.level.as_str()) {
+        draft.level = levels[0].to_string();
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Level").color(m3::ON_SURFACE_VARIANT));
+        egui::ComboBox::from_id_salt("level")
+            .selected_text(draft.level.clone())
+            .show_ui(ui, |ui| {
+                for lvl in levels {
+                    ui.selectable_value(&mut draft.level, (*lvl).to_string(), *lvl);
+                }
+            });
+    });
+}
+
+/// Turn the draft into a validated-shaped `ToolCall`.
+///
+/// Returns `None` when a required target is missing, so the UI can disable the
+/// button rather than queue a call the engine would reject.
+fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::ToolCall> {
+    use serde_json::{json, Value};
+
+    let polity_exists = |id: &str| world.0.polities.iter().any(|p| p.id.0 == id);
+    let region_exists = |id: &str| world.0.regions.iter().any(|r| r.id.0 == id);
+
+    let (context, description): (Value, String) = match draft.tool {
+        PlayerTool::Diplomacy => {
+            if !polity_exists(&draft.target) {
+                return None;
+            }
+            (
+                json!({
+                    "from": "polity_player",
+                    "to": draft.target,
+                    "action": "offer",
+                    "demand": draft.note,
+                    "offer": draft.note,
+                    "leverage": draft.level,
+                    "public": true,
+                }),
+                format!("Diplomacy toward {}", draft.target),
+            )
+        }
+        PlayerTool::Trade => {
+            if !polity_exists(&draft.target) {
+                return None;
+            }
+            (
+                json!({
+                    "from": "polity_player",
+                    "to": draft.target,
+                    "action": "propose_trade",
+                    "goods": "mixed",
+                    "volume": draft.level,
+                    "tariff_rate": 0.1,
+                }),
+                format!("Trade proposed to {}", draft.target),
+            )
+        }
+        PlayerTool::Combat => {
+            if !polity_exists(&draft.target) || !region_exists(&draft.region) {
+                return None;
+            }
+            (
+                json!({
+                    "attacker": "polity_player",
+                    "defender": draft.target,
+                    "region": draft.region,
+                    "attacker_strength": draft.level,
+                    "defender_strength": "moderate",
+                    "terrain_bonus": "none",
+                    "siege": false,
+                    "naval": false,
+                    "air_support": false,
+                }),
+                format!("Attack on {}", draft.region),
+            )
+        }
+        PlayerTool::Economy => {
+            if !polity_exists(&draft.target) {
+                return None;
+            }
+            (
+                json!({
+                    "polity": draft.target,
+                    "event": "tax_reform",
+                    "impact": draft.level,
+                    "direction": "positive",
+                    "duration": "medium",
+                }),
+                format!("Economic action in {}", draft.target),
+            )
+        }
+        PlayerTool::Reform => {
+            if !polity_exists(&draft.target) {
+                return None;
+            }
+            (
+                json!({
+                    "polity": draft.target,
+                    "area": "political",
+                    "direction": "liberalize",
+                    "ambition": draft.level,
+                    "resistance": "moderate",
+                }),
+                format!("Reform attempted in {}", draft.target),
+            )
+        }
+    };
+
+    let note = if draft.note.trim().is_empty() {
+        description.clone()
+    } else {
+        draft.note.trim().to_string()
+    };
+
+    Some(phcat_engine::ToolCall {
+        tool: draft.tool.tool_kind(),
+        context,
+        description: note,
+    })
 }

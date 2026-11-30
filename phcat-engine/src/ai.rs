@@ -10,6 +10,97 @@ pub trait Ai: Send + Sync {
     fn narrate(&self, world: &WorldState, results: &[ToolResult]) -> String;
 }
 
+/// Player-driven AI: replays tool calls the player queued from the HUD.
+///
+/// The design's "player actions" pillar — the player picks a tool, fills in its
+/// qualitative context, and the engine resolves it exactly as it would an AI
+/// proposal.
+///
+/// The queue is shared, not owned: `PlayerAi` holds an
+/// `Arc<Mutex<Vec<ToolCall>>>` and the UI keeps a clone, so pushing an action
+/// needs no downcasting of the `Box<dyn Ai>` resource. `Ai` requires
+/// `Send + Sync`, which `Arc<Mutex<_>>` satisfies.
+#[derive(Debug, Clone, Default)]
+pub struct PlayerAi {
+    queued: std::sync::Arc<std::sync::Mutex<Vec<ToolCall>>>,
+}
+
+impl PlayerAi {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A handle the UI can push actions into.
+    pub fn queue_handle(&self) -> PlayerQueue {
+        PlayerQueue(self.queued.clone())
+    }
+
+    /// Take everything queued, leaving the queue empty.
+    fn take(&self) -> Vec<ToolCall> {
+        match self.queued.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+/// Cloneable handle to a `PlayerAi`'s pending-action queue.
+#[derive(Debug, Clone, Default)]
+pub struct PlayerQueue(std::sync::Arc<std::sync::Mutex<Vec<ToolCall>>>);
+
+impl PlayerQueue {
+    /// Queue a call for the next `run_turn`.
+    pub fn enqueue(&self, call: ToolCall) {
+        if let Ok(mut q) = self.0.lock() {
+            q.push(call);
+        }
+    }
+
+    /// How many actions are waiting.
+    pub fn len(&self) -> usize {
+        self.0.lock().map(|q| q.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Drop everything queued.
+    pub fn clear(&self) {
+        if let Ok(mut q) = self.0.lock() {
+            q.clear();
+        }
+    }
+}
+
+impl Ai for PlayerAi {
+    fn propose(&self, _world: &WorldState) -> Vec<ToolCall> {
+        self.take()
+    }
+
+    fn narrate(&self, _world: &WorldState, results: &[ToolResult]) -> String {
+        if results.is_empty() {
+            return "An uneventful turn passes.".to_string();
+        }
+        // The engine's detail layer already writes per-call prose; the
+        // narrative just frames it.
+        let resolved = results
+            .iter()
+            .filter(|r| !matches!(r.outcome, crate::tools::Outcome::Error(_)))
+            .count();
+        let rejected = results.len() - resolved;
+        match (resolved, rejected) {
+            (0, 0) => "An uneventful turn passes.".to_string(),
+            (0, n) => format!("{} action(s) were rejected by the engine.", n),
+            (n, 0) => format!("Your council carried out {} action(s).", n),
+            (n, r) => format!(
+                "Your council carried out {} action(s); {} were rejected.",
+                n, r
+            ),
+        }
+    }
+}
+
 /// Stub AI — does nothing, returns empty proposal and a default narrative.
 #[derive(Debug, Clone, Default)]
 pub struct StubAi;
@@ -360,5 +451,98 @@ mod tests {
             .filter(|r| matches!(r.outcome, crate::tools::Outcome::Error(_)))
             .count();
         assert_eq!(rejected, 1, "6th combat call rejected by 5/category limit");
+    }
+
+    // ---- PlayerAi ----
+
+    fn economy_call(polity: &str) -> ToolCall {
+        ToolCall {
+            tool: ToolKind::ResolveEconomy,
+            context: json!({
+                "polity": polity, "event": "tax_reform", "impact": "moderate",
+                "direction": "positive", "duration": "short"
+            }),
+            description: "player action".into(),
+        }
+    }
+
+    fn player_world() -> WorldState {
+        let mut w = WorldState::new(3);
+        w.polities.push(Polity {
+            id: PolityId("polity_player".into()),
+            name: "Player".into(),
+            color: [1.0, 1.0, 1.0],
+            treasury: 1_000_000.0,
+            tax_rate: 0.2,
+            military_strength: 5.0,
+        });
+        w
+    }
+
+    #[test]
+    fn player_ai_resolves_queued_actions() {
+        // The whole point: a queued action must actually resolve, not vanish.
+        let ai = PlayerAi::new();
+        ai.queue_handle().enqueue(economy_call("polity_player"));
+
+        let mut w = player_world();
+        let event = run_turn(&mut w, &ai);
+
+        assert_eq!(event.results.len(), 1, "queued action was not resolved");
+        assert!(
+            !matches!(event.results[0].outcome, crate::tools::Outcome::Error(_)),
+            "queued action was rejected: {:?}",
+            event.results[0].outcome
+        );
+    }
+
+    #[test]
+    fn player_queue_drains_after_a_turn() {
+        // A queued action must not fire twice.
+        let ai = PlayerAi::new();
+        let q = ai.queue_handle();
+        q.enqueue(economy_call("polity_player"));
+
+        let mut w = player_world();
+        run_turn(&mut w, &ai);
+        let second = run_turn(&mut w, &ai);
+
+        assert!(second.results.is_empty(), "queue did not drain");
+        assert_eq!(second.narrative, "An uneventful turn passes.");
+    }
+
+    #[test]
+    fn player_ai_with_empty_queue_is_uneventful() {
+        let ai = PlayerAi::new();
+        let mut w = player_world();
+        let event = run_turn(&mut w, &ai);
+        assert!(event.results.is_empty());
+        assert_eq!(event.narrative, "An uneventful turn passes.");
+    }
+
+    #[test]
+    fn player_queue_reports_length_and_clears() {
+        let ai = PlayerAi::new();
+        let q = ai.queue_handle();
+        assert!(q.is_empty());
+        q.enqueue(economy_call("polity_player"));
+        q.enqueue(economy_call("polity_player"));
+        assert_eq!(q.len(), 2);
+        q.clear();
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn player_ai_narrative_counts_rejections() {
+        // A rejected call must be visible in the narrative, not silently lost.
+        let ai = PlayerAi::new();
+        ai.queue_handle().enqueue(economy_call("polity_nonexistent"));
+        let mut w = player_world();
+        let event = run_turn(&mut w, &ai);
+        assert!(
+            event.narrative.contains("rejected"),
+            "narrative hid the rejection: {}",
+            event.narrative
+        );
     }
 }

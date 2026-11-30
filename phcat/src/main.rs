@@ -1,8 +1,8 @@
 use bevy::prelude::*;
-use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin};
+use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin, EguiSet};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
-    load_world, run_turn, save_world, Ai, GameEvent, RuleBasedAi, ToolResult, WorldState,
+    load_world, run_turn, save_world, Ai, GameEvent, PlayerAi, PlayerQueue, ToolResult, WorldState,
 };
 
 use std::sync::OnceLock;
@@ -45,6 +45,15 @@ struct WorldRes(WorldState);
 /// Resource wrapping the AI.
 #[derive(Resource)]
 struct AiRes(Box<dyn Ai>);
+
+/// The player's in-progress action, edited in the Actions panel.
+#[derive(Resource, Default)]
+struct DraftRes(hud::ActionDraft);
+
+/// Handle to the `PlayerAi` pending-action queue, so the UI can enqueue
+/// without downcasting the boxed `dyn Ai` resource.
+#[derive(Resource, Clone)]
+struct QueueRes(PlayerQueue);
 
 /// Resource tracking which event in the log is currently selected for detail.
 #[derive(Resource, Default)]
@@ -102,15 +111,21 @@ fn main() {
     // the map data has to exist before any resource is inserted.
     let states = states::StateRes::default();
 
+    // PlayerAi replays whatever the player queues in the Actions panel, so
+    // Advance Turn resolves real tool calls. (StubAi proposed nothing and
+    // narrated only "The world turns.", which read as a dead button.) The
+    // queue handle is handed to the UI so it can enqueue without downcasting
+    // the boxed `dyn Ai`.
+    let player_ai = PlayerAi::new();
+    let queue = QueueRes(player_ai.queue_handle());
+
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(EguiPlugin)
         .insert_resource(WorldRes(demo_world(&states.0)))
-        // RuleBasedAi, not StubAi: StubAi proposes nothing and narrates only
-        // "The world turns.", which made Advance Turn look like a dead button.
-        // RuleBasedAi emits real combat/economy calls for polities at war, so a
-        // turn now produces visible events in the log.
-        .insert_resource(AiRes(Box::new(RuleBasedAi)))
+        .insert_resource(AiRes(Box::new(player_ai)))
+        .insert_resource(queue)
+        .insert_resource(DraftRes::default())
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
         .insert_resource(SelectedRegion::default())
@@ -120,15 +135,30 @@ fn main() {
         .insert_resource(states)
         .add_event::<AdvanceTurn>()
         .add_systems(Startup, setup_world)
+        // Camera and selection read egui's pointer state to decide whether a
+        // drag/click belongs to the map or to a panel. That state is only valid
+        // *after* `EguiSet::BeginPass` (which runs in PreUpdate) and must be
+        // sampled *before* `ui_system` draws the panels for this frame.
+        //
+        // Running these in bare `Update` read the previous frame's state, so
+        // the "pointer is over UI" flag alternated every frame — that was the
+        // flicker, and why drags sometimes slid the map.
         .add_systems(
             Update,
             (
                 camera_pan_zoom_system,
                 drag_pan_system,
                 click_select_system,
-                debug_overlay_system,
+            )
+                .after(EguiSet::BeginPass)
+                .before(ui_system),
+        )
+        .add_systems(
+            Update,
+            (
                 ui_system,
                 label_system,
+                debug_overlay_system,
                 advance_turn_system,
                 save_load_system,
                 region_overlay_visibility_system,
@@ -413,6 +443,8 @@ fn ui_system(
     mut selected: ResMut<SelectedEvent>,
     mut flags: ResMut<SaveLoadFlags>,
     mut advance_events: EventWriter<AdvanceTurn>,
+    mut draft: ResMut<DraftRes>,
+    queue: Res<QueueRes>,
 ) {
     let scale = config_res.0.appearance.ui_scale;
     // Panel opacity comes from config rather than a hardcoded 224, so the
@@ -426,6 +458,9 @@ fn ui_system(
 
     hud::top_bar(ctx, &world_res.0, &mut flags, &mut advance_events, opacity);
     hud::polities_panel(ctx, &world_res, opacity);
+    // The action panel is the player's verb set; without it the only control
+    // was Advance Turn and turns resolved nothing.
+    hud::action_panel(ctx, &world_res, &mut draft.0, queue.0.clone(), opacity);
     hud::event_log_panel(ctx, &world_res, &mut selected, opacity);
     hud::selected_state_panel(ctx, &state_res, &selected_state, opacity);
     if is_debug() {
@@ -487,7 +522,7 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
     let rendered = phcat_engine::render_detail(result);
     for line in rendered.lines() {
         if line.starts_with("  • ") {
-            ui.colored_label(egui::Color32::RED, line.trim_start());
+            ui.colored_label(hud::m3::ERROR, line.trim_start());
         } else {
             ui.label(line);
         }
@@ -584,7 +619,7 @@ mod tests {
     #[test]
     fn app_builds_and_runs_one_turn() {
         let mut w = WorldState::new(1);
-        let e = run_turn(&mut w, &RuleBasedAi);
+        let e = run_turn(&mut w, &PlayerAi::new());
         assert_eq!(e.round, 1);
     }
 

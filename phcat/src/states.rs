@@ -212,23 +212,21 @@ fn palette_hue(rgb: [f32; 3]) -> f32 {
 
 /// Colour for one state inside a country.
 ///
-/// States of the same country are adjacent to each other, so they need to be
-/// told apart too. Two things do that here, and both matter:
+/// The brief is that a country reads as **one** colour, with its states as
+/// lighter and darker versions of it — so the hue is the country's, fixed, and
+/// only lightness varies. A hue shift per state (what this did before) made a
+/// single country look like several unrelated countries.
 ///
-/// * **Hue** advances by the golden angle per state, so consecutive states are
-///   never near-identical in hue.
-/// * **Lightness alternates** on a 3-step cycle, so even when two states land on
-///   similar hues they differ in brightness — the cue that survives at low zoom
-///   where hue is hard to judge.
+/// Lightness walks a fixed cycle so adjacent states differ in brightness, which
+/// is the cue that survives at low zoom where hue is hard to judge. The spread
+/// is deliberately wide (0.62–1.00) so neighbouring states are clearly
+/// separable while still obviously belonging to the same country.
 fn state_color(base_hue: f32, sub_idx: usize) -> [f32; 3] {
-    let hue = (base_hue + sub_idx as f32 * 137.508) % 360.0;
-    // Cycle 0.94 / 0.78 / 0.86 so neighbours rarely share a value.
-    let value = match sub_idx % 3 {
-        0 => 0.94,
-        1 => 0.78,
-        _ => 0.86,
-    };
-    hsv_to_rgb(hue, 0.52, value)
+    const LIGHTNESS: [f32; 5] = [1.00, 0.74, 0.88, 0.66, 0.81];
+    let value = LIGHTNESS[sub_idx % LIGHTNESS.len()];
+    // Saturation drops slightly as it gets darker, or dark shades go muddy.
+    let sat = if value < 0.8 { 0.40 } else { 0.52 };
+    hsv_to_rgb(base_hue, sat, value)
 }
 
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -866,10 +864,8 @@ pub fn build_states_impl(debug: bool) -> States {
                 .map(|&i| states[&cstate_ids[i]].centroid_lon).sum::<f32>() / cnt;
             let clat = members.iter()
                 .map(|&i| states[&cstate_ids[i]].centroid_lat).sum::<f32>() / cnt;
-            // Regions of one country adjoin each other, so they get the same
-            // treatment as states: golden-angle hue off the country hue plus a
-            // lightness cycle. Deriving hue via `atan2` on the RGB (the old
-            // approach) was both obscure and wrong for palette colours.
+            // Regions of one country adjoin each other, so they follow the same
+            // rule as states: the country's hue, varying only in lightness.
             let color = state_color(palette_hue(c.color), g);
             // Region name: "<Direction> <Country>" for multi-region countries;
             // just "<Country>" for single-region countries (no direction).
@@ -1205,8 +1201,7 @@ mod tests {
 
     #[test]
     fn state_colors_of_one_country_are_distinguishable() {
-        // Consecutive states must not be near-identical: golden-angle hue plus
-        // an alternating lightness cycle.
+        // States must be tellable apart, but as shades of one colour.
         let base = 210.0;
         let a = state_color(base, 0);
         let b = state_color(base, 1);
@@ -1214,6 +1209,51 @@ mod tests {
         assert_ne!(a, b, "states 0 and 1 are identical");
         assert_ne!(b, c, "states 1 and 2 are identical");
         assert_ne!(a, c, "states 0 and 2 are identical");
+    }
+
+    #[test]
+    fn states_of_one_country_share_the_country_hue() {
+        // The brief: Germany is one colour, its states lighter/darker versions
+        // of it. So hue must be constant and only brightness may vary — a hue
+        // shift per state would make one country look like several.
+        let base = 210.0;
+        for i in 0..8 {
+            let c = state_color(base, i);
+            let [r, g, b] = c;
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            // Saturation must stay > 0, or the hue is undefined and the test
+            // would pass vacuously on a grey.
+            assert!(max - min > 0.05, "state {i} is grey: {c:?}");
+            // Recover hue and compare to the base.
+            let d = max - min;
+            let hue = if max == r {
+                60.0 * (((g - b) / d).rem_euclid(6.0))
+            } else if max == g {
+                60.0 * ((b - r) / d + 2.0)
+            } else {
+                60.0 * ((r - g) / d + 4.0)
+            };
+            let hue = hue.rem_euclid(360.0);
+            let diff = (hue - base).abs().min(360.0 - (hue - base).abs());
+            assert!(diff < 1.0, "state {i} hue {hue} drifted from {base}");
+        }
+    }
+
+    #[test]
+    fn states_of_one_country_differ_in_brightness() {
+        // ...and the variation must be in lightness, not just a different RGB.
+        let base = 210.0;
+        let brightness = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
+        let vals: Vec<f32> = (0..5).map(|i| brightness(state_color(base, i))).collect();
+        // At least three distinct levels across the cycle.
+        let mut sorted = vals.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sorted.dedup();
+        assert!(
+            sorted.len() >= 3,
+            "expected several brightness levels, got {sorted:?}"
+        );
     }
 
     #[test]

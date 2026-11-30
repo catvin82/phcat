@@ -9,7 +9,7 @@ pub mod turn;
 pub mod world;
 
 // Re-export key types for convenient access (API freeze contract)
-pub use ai::{Ai, RuleBasedAi, StubAi, run_turn};
+pub use ai::{Ai, PlayerAi, PlayerQueue, RuleBasedAi, StubAi, run_turn};
 pub use detail::{render_detail, render_event, summarize};
 pub use ids::{PolityId, RegionId};
 pub use resolve::{resolve_tool_call, validate_tool_call};
