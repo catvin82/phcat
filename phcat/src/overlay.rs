@@ -90,7 +90,7 @@ fn build_overlay(states: &StateRes) -> Image {
                 u32::MAX
             };
             let [r, g, b] = state_rgb[si as usize];
-            let border = [r, g, b, 77u8]; // ~0.30
+            let border = [r, g, b, 20u8]; // faint; vector mesh provides crisp borders
             if right != si {
                 // Vertical border at east edge of this block.
                 let x = (mx * scale + scale - 1).min(TEX_W as usize - 1);

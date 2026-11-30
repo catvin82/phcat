@@ -35,6 +35,7 @@ mod ui_support;
 mod worldmap;
 mod states;
 mod overlay;
+mod vector_borders;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -122,6 +123,8 @@ fn main() {
 fn setup_world(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
     state_res: Res<states::StateRes>,
 ) {
     debug_log!("setup_world: building land image...");
@@ -189,6 +192,19 @@ fn setup_world(
         ));
     }
 
+    // Vector border mesh (crisp at any zoom). Rendered above the raster
+    // overlay so borders stay sharp when zoomed in.
+    {
+        let mesh = vector_borders::build_border_mesh(&state_res);
+        let handle = meshes.add(mesh);
+        let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
+        commands.spawn((
+            Mesh2d(handle),
+            MeshMaterial2d(mat_handle),
+            Transform::from_xyz(0.0, 0.0, 3.0),
+        ));
+    }
+
     debug_log!("setup_world: camera + sprites spawned");
 }
 
@@ -209,7 +225,7 @@ fn camera_pan_zoom_system(
 
     // Zoom via scroll.
     for ev in scroll_ev.read() {
-        let factor = (ev.y * 0.05).exp();
+        let factor = (ev.y * 0.025).exp();
         scale = (scale / factor).clamp(0.01, 5.0);
     }
 
@@ -252,8 +268,8 @@ fn drag_pan_system(
     let scale = view.scale;
     let mut center = view.center;
     for ev in motion_ev.read() {
-        center.x -= ev.delta.x * scale * 0.15;
-        center.y += ev.delta.y * scale * 0.15;
+        center.x -= ev.delta.x * scale * 0.4;
+        center.y += ev.delta.y * scale * 0.4;
     }
     view.center = center;
 }
