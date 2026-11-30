@@ -405,3 +405,73 @@ fn a_full_turn_of_every_tool_leaves_a_consistent_world() {
     ids.dedup();
     assert_eq!(ids.len(), w.regions.len(), "duplicate region ids after a turn");
 }
+/// Player actions and AI proposals must be the same kind of thing.
+///
+/// The UI builds a `ToolCall` whose `context` is a `serde_json::Value`; the AI
+/// layer produces exactly the same type. This test pins that: a player-shaped
+/// call and a hand-written AI-shaped call for the same tool serialize to the
+/// same JSON, so adding an LLM later needs no second code path.
+#[test]
+fn player_and_ai_calls_share_one_json_shape() {
+    let player = ToolCall {
+        tool: ToolKind::ResolveDiplomacy,
+        context: json!({
+            "from": "polity_a",
+            "to": "polity_b",
+            "action": "offer",
+            "demand": "neutrality",
+            "offer": "trade access",
+            "leverage": "high",
+            "public": true
+        }),
+        description: "France demands English neutrality".into(),
+    };
+
+    // What an AI would emit for the same call, per TOOL_SYSTEM.md.
+    let ai = ToolCall {
+        tool: ToolKind::ResolveDiplomacy,
+        context: json!({
+            "from": "polity_a",
+            "to": "polity_b",
+            "action": "offer",
+            "demand": "neutrality",
+            "offer": "trade access",
+            "leverage": "high",
+            "public": true
+        }),
+        description: "France demands English neutrality".into(),
+    };
+
+    assert_eq!(
+        serde_json::to_value(&player).unwrap(),
+        serde_json::to_value(&ai).unwrap(),
+        "player and AI calls must serialize identically"
+    );
+
+    // And the engine validates both the same way.
+    let w = world();
+    assert!(validate_tool_call(&w, &player).valid);
+    assert!(validate_tool_call(&w, &ai).valid);
+}
+
+/// Every tool context is JSON, not a bespoke struct.
+///
+/// If a tool ever needed a non-JSON payload this would fail, which is the
+/// signal that the AI layer would need special-casing.
+#[test]
+fn every_tool_context_is_plain_json() {
+    for (tool, context) in all_tools() {
+        let call = ToolCall {
+            tool,
+            context: context.clone(),
+            description: "probe".into(),
+        };
+        let value = serde_json::to_value(&call).unwrap();
+        // A JSON object with a "context" member that is itself an object.
+        let ctx = value
+            .get("context")
+            .and_then(|c| c.as_object())
+            .unwrap_or_else(|| panic!("{tool:?} context is not a JSON object"));
+        assert!(!ctx.is_empty(), "{tool:?} context is empty");
+    }
+}

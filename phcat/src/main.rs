@@ -140,16 +140,18 @@ fn main() {
         // *after* `EguiSet::BeginPass` (which runs in PreUpdate) and must be
         // sampled *before* `ui_system` draws the panels for this frame.
         //
-        // Running these in bare `Update` read the previous frame's state, so
-        // the "pointer is over UI" flag alternated every frame — that was the
-        // flicker, and why drags sometimes slid the map.
+        // The order matters: `drag_pan_system` accumulates into `CameraView`,
+        // then `camera_pan_zoom_system` is the single writer of the camera
+        // Transform. When both wrote the view and only one wrote the Transform,
+        // the camera alternated between two positions each frame — the flicker.
         .add_systems(
             Update,
             (
-                camera_pan_zoom_system,
                 drag_pan_system,
+                camera_pan_zoom_system,
                 click_select_system,
             )
+                .chain()
                 .after(EguiSet::BeginPass)
                 .before(ui_system),
         )
@@ -310,9 +312,15 @@ fn camera_pan_zoom_system(
 
 /// Drag-to-pan while either mouse button is held.
 ///
+/// Drag-to-pan while either mouse button is held.
+///
+/// Only *accumulates* a pending pan into `CameraView`; applying it to the
+/// camera Transform is `camera_pan_zoom_system`'s job. Two systems both writing
+/// `view.center` and only one of them touching the Transform made the camera
+/// flip between two positions every frame — that was the flicker.
+///
 /// A drag that egui has claimed (window move/resize, scrollbar, slider) must
-/// not also pan the map — that was why dragging a panel slid the world
-/// underneath it.
+/// not also pan the map.
 fn drag_pan_system(
     mut motion_ev: EventReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,

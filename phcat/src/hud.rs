@@ -140,9 +140,12 @@ pub fn top_bar(
                     ).fill(m3::PRIMARY).min_size(egui::vec2(0.0, btn_h))).clicked() {
                         advance_events.send(AdvanceTurn);
                     }
+                    // The gear was an 18pt glyph in a 32dp box, which is a
+                    // fiddly click target. §7 FAB sizing (40dp) with a 22pt
+                    // glyph makes it comfortable to hit.
                     if ui.add(egui::Button::new(
-                        egui::RichText::new("⚙").color(m3::ON_SURFACE_VARIANT),
-                    ).frame(false).min_size(egui::vec2(btn_h, btn_h))).clicked() {
+                        egui::RichText::new("⚙").size(22.0).color(m3::ON_SURFACE_VARIANT),
+                    ).frame(false).min_size(egui::vec2(40.0, 40.0))).clicked() {
                         flags.settings = true;
                     }
                 });
@@ -361,20 +364,20 @@ pub fn event_log_panel(
         });
 }
 
-/// A tool the player can invoke, with the fields the engine needs.
+/// A tool the player can invoke.
 ///
-/// This mirrors the "AI provides" blocks in TOOL_SYSTEM.md, but the player fills
-/// them in. Only a useful subset of the 20 tools is exposed: the ones that make
-/// sense as a direct player action rather than something an AI narrates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Mirrors the "AI provides" blocks in TOOL_SYSTEM.md, but the player fills the
+/// fields in. Each tool is its own toggle button so the whole verb set is
+/// visible at once instead of hidden in a dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlayerTool {
-    /// `resolve_diplomacy` — propose an agreement to another polity.
+    /// `resolve_diplomacy` — propose terms to another polity.
     Diplomacy,
     /// `resolve_trade` — open trade with another polity.
     Trade,
-    /// `resolve_combat` — attack a neighbouring region.
+    /// `resolve_combat` — attack a region held by another polity.
     Combat,
-    /// `resolve_economy` — adjust domestic policy.
+    /// `resolve_economy` — change taxes or spending.
     Economy,
     /// `resolve_reform` — attempt a domestic reform.
     Reform,
@@ -399,6 +402,17 @@ impl PlayerTool {
         }
     }
 
+    /// One-line explanation shown under the toggle row for the active tool.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            PlayerTool::Diplomacy => "Offer or demand terms from another polity.",
+            PlayerTool::Trade => "Propose a trade agreement.",
+            PlayerTool::Combat => "Attack a region; the engine resolves the battle.",
+            PlayerTool::Economy => "Change taxes or spending.",
+            PlayerTool::Reform => "Attempt a domestic reform.",
+        }
+    }
+
     /// The `ToolKind` this maps to.
     pub fn tool_kind(self) -> phcat_engine::ToolKind {
         use phcat_engine::ToolKind;
@@ -412,31 +426,39 @@ impl PlayerTool {
     }
 }
 
-/// Everything the player has dialled into the action panel.
-#[derive(Debug, Clone, Default)]
-pub struct ActionDraft {
-    pub tool: PlayerTool,
-    /// Target polity id (diplomacy/trade/combat).
-    pub target: String,
-    /// Target region id (combat).
-    pub region: String,
-    /// Qualitative strength / volume / impact, as a string the engine validates.
-    pub level: String,
-    /// Free-text description shown in the event log.
-    pub note: String,
-}
-
 impl Default for PlayerTool {
     fn default() -> Self {
         PlayerTool::Diplomacy
     }
 }
 
-/// Action panel: pick a tool, fill its context, queue it for the next turn.
+/// Everything the player has dialled into the action panel.
 ///
-/// This is what makes the game playable *during* a turn. Before it, the only
-/// verb was Advance Turn, and with no queued actions the engine resolved
-/// nothing — hence "an uneventful turn".
+/// Every field is a plain id or string, and `build_call` assembles them into
+/// the same JSON `context` object an AI would send — so a player action and an
+/// AI proposal are indistinguishable to the engine. That is deliberate: it is
+/// what lets the AI layer be added later without a second code path.
+#[derive(Debug, Clone, Default)]
+pub struct ActionDraft {
+    /// Which tool is toggled on.
+    pub tool: PlayerTool,
+    /// The polity the player is acting as.
+    pub actor: String,
+    /// Target polity id (diplomacy/trade/combat).
+    pub target: String,
+    /// Target region id (combat).
+    pub region: String,
+    /// Qualitative level, from the active tool's own vocabulary.
+    pub level: String,
+    /// Free-text description shown in the event log.
+    pub note: String,
+}
+
+/// Action panel: toggle a tool, fill its context, queue it for the next turn.
+///
+/// This is what makes the game playable *during* a turn. Before it the only
+/// verb was Advance Turn, and with nothing queued the engine resolved nothing —
+/// hence "an uneventful turn".
 ///
 /// Takes a `PlayerQueue` handle rather than a `Vec` so the panel can enqueue
 /// directly; the engine drains the same queue when the turn runs.
@@ -450,7 +472,7 @@ pub fn action_panel(
     egui::Window::new("Actions")
         .default_pos([12.0, 210.0])
         .resizable(true)
-        .min_width(260.0)
+        .min_width(280.0)
         .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             ui.add(
@@ -462,38 +484,49 @@ pub fn action_panel(
             );
             ui.add_space(4.0);
 
-            // Tool picker as a row of chips (§7 Chips).
+            // One toggle button per tool, so the whole verb set is visible.
+            // §7: 32dp min height, selected = primary_container.
             ui.horizontal_wrapped(|ui| {
                 for tool in PlayerTool::ALL {
                     let selected = draft.tool == tool;
-                    let bg = if selected {
-                        m3::PRIMARY_CONTAINER
+                    let (bg, fg) = if selected {
+                        (m3::PRIMARY_CONTAINER, m3::ON_PRIMARY_CONTAINER)
                     } else {
-                        m3::SECONDARY_CONTAINER
+                        (m3::SECONDARY_CONTAINER, m3::ON_SECONDARY_CONTAINER)
                     };
-                    let fg = if selected {
-                        m3::ON_PRIMARY_CONTAINER
-                    } else {
-                        m3::ON_SECONDARY_CONTAINER
-                    };
-                    let btn = ui.add(
-                        egui::Button::new(egui::RichText::new(tool.label()).color(fg))
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(tool.label()).color(fg),
+                            )
                             .fill(bg)
-                            .min_size(egui::vec2(0.0, 24.0)),
-                    );
-                    if btn.clicked() {
+                            .min_size(egui::vec2(0.0, 32.0)),
+                        )
+                        .clicked()
+                    {
                         draft.tool = tool;
-                        // Each tool has its own vocabulary; reset the level so
-                        // a stale value can't silently fail validation.
+                        // Each tool has its own vocabulary; reset so a stale
+                        // value can't silently fail stage-3 validation.
                         draft.level = default_level(tool).to_string();
                     }
                 }
             });
 
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(draft.tool.blurb())
+                    .font(FontId::proportional(11.0))
+                    .color(m3::ON_SURFACE_VARIANT),
+            );
+
             ui.add_space(6.0);
             ui.separator();
 
-            // Target pickers, per tool.
+            // Who is acting. Every tool call names a polity, and the hardcoded
+            // "polity_player" is not a real id in the bridged world — that made
+            // diplomacy/trade/combat fail stage-2 ID validation.
+            polity_combo(ui, "Acting as", &mut draft.actor, world);
+
             match draft.tool {
                 PlayerTool::Diplomacy | PlayerTool::Trade => {
                     polity_combo(ui, "To", &mut draft.target, world);
@@ -518,9 +551,11 @@ pub fn action_panel(
             );
 
             ui.add_space(8.0);
-            let can_queue = !draft.target.is_empty();
+            // Queueing needs both an actor and a target; without them the
+            // engine would reject the call, so disable instead of queueing junk.
+            let ready = !draft.actor.is_empty() && !draft.target.is_empty();
             let btn = ui.add_enabled(
-                can_queue,
+                ready,
                 egui::Button::new(
                     egui::RichText::new("Queue action").color(m3::ON_PRIMARY),
                 )
@@ -533,7 +568,7 @@ pub fn action_panel(
                 }
             }
 
-                let queued_count = queue.len();
+            let queued_count = queue.len();
             if queued_count > 0 {
                 ui.add_space(6.0);
                 // Tonal banner (§7): error_container behind the queue count, so
@@ -551,7 +586,7 @@ pub fn action_panel(
                             .color(m3::ERROR),
                         );
                     });
-                // Destructive: §7 Outlined/Text button, ERROR label.
+                // Destructive: §7 Text button, ERROR label.
                 let clear = ui.add(
                     egui::Button::new(
                         egui::RichText::new("Clear queue").color(m3::ERROR),
@@ -588,7 +623,7 @@ fn levels_for(tool: PlayerTool) -> &'static [&'static str] {
     }
 }
 
-/// A labelled combo listing the world's polities by id.
+/// A labelled combo listing the world's polities, by display name.
 fn polity_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &WorldRes) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).color(m3::ON_SURFACE_VARIANT));
@@ -599,7 +634,7 @@ fn polity_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &Worl
                 value.clone()
             })
             .show_ui(ui, |ui| {
-                // Sorted for a stable list between frames.
+                // Sorted by name so the list doesn't reshuffle between frames.
                 let mut polities: Vec<&phcat_engine::Polity> =
                     world.0.polities.iter().collect();
                 polities.sort_by(|a, b| a.name.cmp(&b.name));
@@ -610,7 +645,7 @@ fn polity_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &Worl
     });
 }
 
-/// A labelled combo listing regions, filtered to the selected polity if any.
+/// A labelled combo listing regions, by id.
 fn region_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &WorldRes) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).color(m3::ON_SURFACE_VARIANT));
@@ -634,7 +669,8 @@ fn region_combo(ui: &mut egui::Ui, label: &str, value: &mut String, world: &Worl
 /// The qualitative-level combo for the selected tool.
 fn level_combo(ui: &mut egui::Ui, draft: &mut ActionDraft) {
     let levels = levels_for(draft.tool);
-    // If the current value isn't valid for this tool, snap to the first.
+    // If the current value isn't valid for this tool, snap to the first, so a
+    // tool switch can never leave an out-of-vocabulary value behind.
     if !levels.contains(&draft.level.as_str()) {
         draft.level = levels[0].to_string();
     }
@@ -650,15 +686,23 @@ fn level_combo(ui: &mut egui::Ui, draft: &mut ActionDraft) {
     });
 }
 
-/// Turn the draft into a validated-shaped `ToolCall`.
+/// Turn the draft into a `ToolCall` with a JSON context.
 ///
-/// Returns `None` when a required target is missing, so the UI can disable the
-/// button rather than queue a call the engine would reject.
+/// The context is built with `serde_json::json!`, exactly the shape
+/// TOOL_SYSTEM.md documents and the shape an AI would send — so the engine
+/// cannot tell a player action from a model proposal. Returns `None` when a
+/// required id is missing, which is what lets the UI disable the button.
 fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::ToolCall> {
     use serde_json::{json, Value};
 
     let polity_exists = |id: &str| world.0.polities.iter().any(|p| p.id.0 == id);
     let region_exists = |id: &str| world.0.regions.iter().any(|r| r.id.0 == id);
+
+    // Every tool needs a real acting polity; without one every call would die
+    // in stage-2 ID validation.
+    if !polity_exists(&draft.actor) {
+        return None;
+    }
 
     let (context, description): (Value, String) = match draft.tool {
         PlayerTool::Diplomacy => {
@@ -667,7 +711,7 @@ fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::Too
             }
             (
                 json!({
-                    "from": "polity_player",
+                    "from": draft.actor,
                     "to": draft.target,
                     "action": "offer",
                     "demand": draft.note,
@@ -684,7 +728,7 @@ fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::Too
             }
             (
                 json!({
-                    "from": "polity_player",
+                    "from": draft.actor,
                     "to": draft.target,
                     "action": "propose_trade",
                     "goods": "mixed",
@@ -700,7 +744,7 @@ fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::Too
             }
             (
                 json!({
-                    "attacker": "polity_player",
+                    "attacker": draft.actor,
                     "defender": draft.target,
                     "region": draft.region,
                     "attacker_strength": draft.level,
@@ -745,8 +789,10 @@ fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::Too
         }
     };
 
-    let note = if draft.note.trim().is_empty() {
-        description.clone()
+    // A blank note would render as an empty log line, so fall back to the
+    // generated description.
+    let description = if draft.note.trim().is_empty() {
+        description
     } else {
         draft.note.trim().to_string()
     };
@@ -754,6 +800,6 @@ fn build_call(draft: &ActionDraft, world: &WorldRes) -> Option<phcat_engine::Too
     Some(phcat_engine::ToolCall {
         tool: draft.tool.tool_kind(),
         context,
-        description: note,
+        description,
     })
 }
