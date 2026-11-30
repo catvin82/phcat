@@ -4,7 +4,7 @@
 //! `main.rs` focused on app wiring. Each function takes the resources it
 //! needs and draws one window/panel.
 
-use bevy::prelude::EventWriter;
+use bevy::prelude::MessageWriter;
 use bevy_egui::egui::{self, Color32, FontId, Margin, CornerRadius, Stroke};
 
 use crate::config::Config;
@@ -193,7 +193,7 @@ pub fn top_bar(
     ctx: &egui::Context,
     world: &crate::WorldState,
     flags: &mut SaveLoadFlags,
-    advance_events: &mut EventWriter<AdvanceTurn>,
+    advance_events: &mut MessageWriter<AdvanceTurn>,
     opacity: f32,
 ) {
     egui::Window::new("PHCAT")

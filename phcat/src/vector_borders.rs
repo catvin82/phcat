@@ -8,7 +8,7 @@
 //!    marching squares, so state boundaries are also vector-crisp.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::render::mesh::{Mesh, PrimitiveTopology};
+use bevy::mesh::{Mesh, PrimitiveTopology};
 
 use crate::states::StateRes;
 use crate::worldmap::{land_data, TEX_H, TEX_W};

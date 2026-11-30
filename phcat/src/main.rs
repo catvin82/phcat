@@ -14,6 +14,20 @@ fn is_debug() -> bool {
     *DEBUG_ENABLED.get_or_init(|| std::env::args().any(|a| a == "--debug"))
 }
 
+/// System sets for ordering UI-related systems in 0.17.
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct UiSystemSet;
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct LabelSystemSet;
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct DebugOverlaySystemSet;
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct AdvanceTurnSystemSet;
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct SaveLoadSystemSet;
+#[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
+struct RegionOverlayVisibilitySystemSet;
+
 /// Print a debug line only when `--debug` is active. Writes to stderr AND
 /// a debug log file so it survives Bevy's console capture.
 macro_rules! debug_log {
@@ -75,8 +89,8 @@ struct ConfigRes(config::Config);
 #[derive(Component)]
 struct RegionOverlay;
 
-/// Event for advancing one turn.
-#[derive(Event)]
+/// Message for advancing one turn.
+#[derive(Message)]
 struct AdvanceTurn;
 
 /// Local flags set by ui_system's Save/Load buttons, consumed by save_load_system.
@@ -129,7 +143,7 @@ fn main() {
 
     App::new()
         .add_plugins(DefaultPlugins)
-        .add_plugins(EguiPlugin { enable_multipass_for_primary_context: false })
+        .add_plugins(EguiPlugin::default())
         .insert_resource(WorldRes(demo_world(&states.0)))
         .insert_resource(AiRes(Box::new(player_ai)))
         .insert_resource(queue)
@@ -142,7 +156,7 @@ fn main() {
         .insert_resource(SettingsOpen::default())
         .insert_resource(CameraView::default())
         .insert_resource(states)
-        .add_event::<AdvanceTurn>()
+        .add_message::<AdvanceTurn>()
         .add_systems(Startup, setup_world)
         // Camera and selection read egui's pointer state to decide whether a
         // drag/click belongs to the map or to a panel. That state is only valid
@@ -162,17 +176,17 @@ fn main() {
             )
                 .chain()
                 .after(EguiPreUpdateSet::BeginPass)
-                .before(ui_system),
+                .before(UiSystemSet),
         )
         .add_systems(
             Update,
             (
-                ui_system,
-                label_system,
-                debug_overlay_system,
-                advance_turn_system,
-                save_load_system,
-                region_overlay_visibility_system,
+                ui_system.in_set(UiSystemSet),
+                label_system.in_set(LabelSystemSet),
+                debug_overlay_system.in_set(DebugOverlaySystemSet),
+                advance_turn_system.in_set(AdvanceTurnSystemSet),
+                save_load_system.in_set(SaveLoadSystemSet),
+                region_overlay_visibility_system.in_set(RegionOverlayVisibilitySystemSet),
             )
                 .chain(),
         )
@@ -273,7 +287,7 @@ fn setup_world(
 fn camera_pan_zoom_system(
     mut camera_q: Query<&mut Transform, With<Camera2d>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut scroll_ev: EventReader<MouseWheel>,
+    mut scroll_ev: MessageReader<MouseWheel>,
     mut view: ResMut<CameraView>,
     mut contexts: EguiContexts,
 ) {
@@ -284,7 +298,10 @@ fn camera_pan_zoom_system(
     let mut center = view.center;
     let mut scale = view.scale;
 
-    let ctx = contexts.ctx_mut();
+    let ctx = match contexts.ctx_mut() {
+        Ok(ctx) => ctx,
+        Err(_) => return,
+    };
     let over_ui = ctx.is_using_pointer() || ctx.is_pointer_over_area();
 
     // Drain the queue either way, or a later frame replays stale scroll.
@@ -332,7 +349,7 @@ fn camera_pan_zoom_system(
 /// A drag that egui has claimed (window move/resize, scrollbar, slider) must
 /// not also pan the map.
 fn drag_pan_system(
-    mut motion_ev: EventReader<MouseMotion>,
+    mut motion_ev: MessageReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut view: ResMut<CameraView>,
     mut contexts: EguiContexts,
@@ -343,7 +360,7 @@ fn drag_pan_system(
         return;
     }
     // `is_using_pointer` is true while egui is actively dragging something.
-    if contexts.ctx_mut().is_using_pointer() {
+    if contexts.ctx_mut().map(|ctx| ctx.is_using_pointer()).unwrap_or(false) {
         for _ in motion_ev.read() {}
         return;
     }
@@ -373,7 +390,7 @@ fn click_select_system(
         return;
     }
     // Either condition means egui consumed this click.
-    if contexts.ctx_mut().is_using_pointer() || contexts.ctx_mut().is_pointer_over_area() {
+    if contexts.ctx_mut().map(|ctx| ctx.is_using_pointer() || ctx.is_pointer_over_area()).unwrap_or(false) {
         return;
     }
     let win = match windows.single() {
@@ -413,7 +430,10 @@ fn debug_overlay_system(
     if !is_debug() {
         return;
     }
-    let ctx = contexts.ctx_mut();
+    let ctx = match contexts.ctx_mut() {
+        Ok(ctx) => ctx,
+        Err(_) => return,
+    };
     egui::Window::new("Debug")
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0))
         .resizable(false)
@@ -460,7 +480,7 @@ fn ui_system(
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedEvent>,
     mut flags: ResMut<SaveLoadFlags>,
-    mut advance_events: EventWriter<AdvanceTurn>,
+    mut advance_events: MessageWriter<AdvanceTurn>,
     mut draft: ResMut<DraftRes>,
     queue: Res<QueueRes>,
     mut settings_open: ResMut<SettingsOpen>,
@@ -469,7 +489,10 @@ fn ui_system(
     // Panel opacity comes from config rather than a hardcoded 224, so the
     // Settings slider now actually changes the panels.
     let opacity = 1.0 - config_res.0.appearance.panel_alpha;
-    let ctx = contexts.ctx_mut();
+    let ctx = match contexts.ctx_mut() {
+        Ok(ctx) => ctx,
+        Err(_) => return,
+    };
     if (ctx.pixels_per_point() - scale).abs() > 0.001 {
         ctx.set_pixels_per_point(scale);
     }
@@ -572,7 +595,10 @@ fn label_system(
     if alpha <= 0.0 {
         return;
     }
-    let ctx = contexts.ctx_mut();
+    let ctx = match contexts.ctx_mut() {
+        Ok(ctx) => ctx,
+        Err(_) => return,
+    };
     let screen = ctx.screen_rect();
     let vp_w = screen.width();
     let vp_h = screen.height();
@@ -621,7 +647,7 @@ fn world_to_screen(lon: f32, lat: f32, cx: f32, cy: f32, scale: f32, vp_w: f32, 
 fn advance_turn_system(
     mut world_res: ResMut<WorldRes>,
     ai_res: Res<AiRes>,
-    mut advance_events: EventReader<AdvanceTurn>,
+    mut advance_events: MessageReader<AdvanceTurn>,
 ) {
     for _ in advance_events.read() {
         let _event: GameEvent = run_turn(&mut world_res.0, &*ai_res.0);
