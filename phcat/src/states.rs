@@ -522,7 +522,7 @@ pub fn build_states_impl(debug: bool) -> States {
     // 1) Rasterize a land mask from all land rings (ocean = u32::MAX).
     // 2) Rasterize a country map (which country each land pixel belongs to).
     // 3) For each land pixel, find nearest state seed *within its country*.
-    let map_scale = 3usize;
+    let map_scale = 2usize;
     let map_w = TEX_W as usize / map_scale;
     let map_h = TEX_H as usize / map_scale;
     let mut state_map = vec![u32::MAX; map_w * map_h];

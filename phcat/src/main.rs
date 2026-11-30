@@ -199,6 +199,19 @@ fn setup_world(
         ));
     }
 
+    // Vector fill mesh (crisp state colors at any zoom). Rendered above the
+    // raster overlay (z=1.5) so zoomed-in fills are vector geometry.
+    {
+        let mesh = vector_borders::build_fill_mesh(&state_res);
+        let handle = meshes.add(mesh);
+        let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
+        commands.spawn((
+            Mesh2d(handle),
+            MeshMaterial2d(mat_handle),
+            Transform::from_xyz(0.0, 0.0, 1.5),
+        ));
+    }
+
     // Vector border mesh (crisp at any zoom). Rendered above the raster
     // overlay so borders stay sharp when zoomed in.
     {
@@ -457,8 +470,11 @@ fn ui_system(
     mut flags: ResMut<SaveLoadFlags>,
     mut advance_events: EventWriter<AdvanceTurn>,
 ) {
-    // Apply UI scale from config.
-    contexts.ctx_mut().set_pixels_per_point(config_res.0.appearance.ui_scale);
+    // Apply UI scale from config (only when changed).
+    let scale = config_res.0.appearance.ui_scale;
+    if (contexts.ctx_mut().pixels_per_point() - scale).abs() > 0.001 {
+        contexts.ctx_mut().set_pixels_per_point(scale);
+    }
     main_ui_style(contexts.ctx_mut());
     let world = &world_res.0;
     let ctx = contexts.ctx_mut();
@@ -466,7 +482,7 @@ fn ui_system(
     egui::Window::new("PHCAT")
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
         .resizable(false)
-        .title_bar(false)
+        .collapsible(false)
         .frame(
             egui::Frame::window(&ctx.style())
                 .fill(egui::Color32::from_rgba_premultiplied(33, 31, 38, 224))
