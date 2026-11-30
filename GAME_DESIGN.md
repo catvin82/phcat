@@ -8,6 +8,79 @@ The game is **AI-driven but not AI-dependent**. Every feature the AI can influen
 
 ---
 
+## Implementation Status (verified 2026-11-29)
+
+This section tracks what is actually built, so the design above can be read
+against reality. It is the only part of this document that is expected to go
+stale; update it when a milestone lands.
+
+### Done
+
+- **Map → engine bridge.** The map builds ~250 countries, ~2600 states and
+  ~400 regions from Natural Earth data; `phcat/src/world_bridge.rs` converts
+  that into the engine's `WorldState` (one `Polity` per country, one `Region`
+  per region). Before this, the engine's world had **zero regions**, so every
+  tool call failed ID validation and nothing could resolve.
+- **Deterministic engine core.** World/polity/region/relation types, seeded
+  RNG, JSON save/load with exact round-trip.
+- **4-stage tool-call validation** (schema → ID existence → value validity →
+  logic consistency) with the `{valid, errors:[{field, error}]}` shape.
+- **All 20 resolvers implemented**, matching the "Engine returns" payloads in
+  `TOOL_SYSTEM.md`:
+  - Military: `resolve_combat`, `resolve_military_posture`
+  - Diplomacy: `resolve_diplomacy`, `resolve_alliance`, `resolve_trade`
+  - Economy: `resolve_economy`, `resolve_trade_flow`
+  - Population: `resolve_population`, `resolve_migration`
+  - Technology: `resolve_technology`, `resolve_innovation`, `create_new_technology`
+  - Internal affairs (6): `resolve_rebellion`, `resolve_succession`,
+    `resolve_reform`, `resolve_scandal`, `resolve_political_crisis`,
+    `resolve_coup_attempt`
+  - Flavor: `create_custom_name`, `rename_polity_temporary`
+- **Turn runner** with the 15-per-turn and 5-per-category limits, rejecting
+  excess calls with a `ValidationError` instead of aborting the turn.
+- **Rule-based AI** (`RuleBasedAi`) that emits combat + economy calls for
+  polities at war (relation < -30), plus `StubAi`.
+- **Bevy client:** 5-layer map render, camera, click-select, Material 3 HUD,
+  event log with detail panel, Advance Turn, Save/Load, persistent config.
+- **Layer 2 detail renderer** (`phcat_engine::render_detail`). Every resolved
+  tool call produces a prose narrative from its structured outcome, replacing
+  the `{:?}` dump. Errors list every failed field. `summarize()` gives one-line
+  tags for the event log list.
+- **Config wiring.** `panel_alpha` → panel frame opacity; `show_regions` →
+  region overlay visibility. Dead `ui_support.rs` scaffolding removed.
+
+### Not done
+
+- **No LLM provider.** The app hardcodes `StubAi`. There is no HTTP client,
+  prompt builder, response parser, retry ladder, or difficulty scaling, so
+  Layer 1 exists only as the `Ai` trait.
+- **Layer 2 AI detail** does not exist. The rule-based renderer works; an LLM
+  detail response would replace only the narrative step, not the data
+  extraction.
+- **No undo/snapshot**, no map editor, no units or structures.
+- **Difficulty is defined but not yet read by anything.** It is in
+  `GameSettings` and the save file; the prompt-scaling behaviour below is
+  unimplemented.
+
+### Deliberate deviations from the design
+
+- **Regions are the engine's unit of ownership, and the ~2600 states are
+  map-only.** The design says the AI manages regions; states exist purely so
+  the map has crisp borders. `State` never enters `WorldState`.
+- **Polity ids are `polity_<slug>` while map country ids are
+  `country_<slug>`.** Every tool-call example in `TOOL_SYSTEM.md` addresses
+  polities as `polity_*`, so the bridge swaps the prefix rather than letting
+  `country_*` leak into polity fields. Region ids are `region_<n>` on both
+  sides and pass through unchanged, so the debug overlay and the event log
+  name the same region.
+- **All regions start unowned and all relations start empty.** The map's
+  country borders are the *initial* picture only; the engine owns ownership
+  from turn 1. `resolve_diplomacy` creates a `Relation` on first contact, so
+  an empty relation list is a valid start state rather than missing data.
+- **Terrain is a stable hash of the region id**, not real elevation. The
+  project ships no elevation raster yet, and determinism matters more than
+  realism because the engine replays from a seed.
+
 ## The Two-Layer AI System
 
 ### Overview

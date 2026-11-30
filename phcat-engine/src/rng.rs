@@ -38,6 +38,17 @@ impl SeededRng {
         v
     }
 
+    /// `f64` range draw.
+    ///
+    /// Treasury and the qualitative level multipliers are `f64`, so the
+    /// resolvers need an `f64` draw rather than a cast at every call site.
+    pub fn gen_range_f64(&mut self, lo: f64, hi: f64) -> f64 {
+        let mut rng = StdRng::seed_from_u64(self.state);
+        let v: f64 = rng.gen_range(lo..hi);
+        self.state = rng.gen::<u64>();
+        v
+    }
+
     pub fn state(&self) -> u64 {
         self.state
     }

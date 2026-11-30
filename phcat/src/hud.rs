@@ -38,7 +38,12 @@ pub fn apply_style(ctx: &egui::Context) {
 }
 
 /// A window frame with MD3 surface + border + shadow.
-fn md3_frame(ctx: &egui::Context, alpha: u8) -> egui::Frame {
+///
+/// `alpha` is `0.0..=1.0` opacity, so the Settings slider maps onto it
+/// directly. It used to be a hardcoded `224` at every call site, which made
+/// the "Panel Transparency" setting decorative.
+fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
     egui::Frame::window(&ctx.style())
         .fill(Color32::from_rgba_premultiplied(
             m3::SURFACE_CONTAINER.r(),
@@ -63,12 +68,13 @@ pub fn top_bar(
     world: &crate::WorldState,
     flags: &mut SaveLoadFlags,
     advance_events: &mut EventWriter<AdvanceTurn>,
+    opacity: f32,
 ) {
     egui::Window::new("PHCAT")
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
         .resizable(false)
         .collapsible(false)
-        .frame(md3_frame(ctx, 224))
+        .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(
@@ -151,12 +157,12 @@ pub fn settings_window(
 }
 
 /// Polities panel (top-left).
-pub fn polities_panel(ctx: &egui::Context, world: &WorldRes) {
+pub fn polities_panel(ctx: &egui::Context, world: &WorldRes, opacity: f32) {
     egui::Window::new("Polities")
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
         .resizable(true)
         .min_width(180.0)
-        .frame(md3_frame(ctx, 224))
+        .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             for polity in &world.0.polities {
                 let swatch = Color32::from_rgb(
@@ -180,12 +186,13 @@ pub fn selected_state_panel(
     ctx: &egui::Context,
     state_res: &StateRes,
     selected: &SelectedState,
+    opacity: f32,
 ) {
     egui::Window::new("Selected State")
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
         .resizable(true)
         .min_width(180.0)
-        .frame(md3_frame(ctx, 224))
+        .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             if let Some(sid) = &selected.0 {
                 if let Some(state) = state_res.0.states.get(sid) {
@@ -217,12 +224,13 @@ pub fn selected_region_panel(
     ctx: &egui::Context,
     state_res: &StateRes,
     selected: &SelectedRegion,
+    opacity: f32,
 ) {
     egui::Window::new("Selected Region (debug)")
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -220.0))
         .resizable(true)
         .min_width(180.0)
-        .frame(md3_frame(ctx, 224))
+        .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             if let Some(rid) = &selected.0 {
                 if let Some(region) = state_res.0.regions.get(rid) {
@@ -258,15 +266,16 @@ pub fn event_log_panel(
     ctx: &egui::Context,
     world: &WorldRes,
     selected: &mut SelectedEvent,
+    opacity: f32,
 ) {
     egui::Window::new("Event Log")
         .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
         .resizable(true)
-        .default_width(360.0)
-        .frame(md3_frame(ctx, 224))
+        .default_width(420.0)
+        .frame(md3_frame(ctx, opacity))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(240.0)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     if world.0.events.is_empty() {
@@ -274,7 +283,14 @@ pub fn event_log_panel(
                     }
                     for (index, event) in world.0.events.iter().enumerate() {
                         let is_selected = selected.0 == Some(index);
-                        let label = format!("Round {} — {}", event.round, event.narrative);
+                        // One line per event: round, narrative, and how many
+                        // calls resolved, so the list stays scannable.
+                        let label = format!(
+                            "Round {} — {}  ({} resolved)",
+                            event.round,
+                            event.narrative,
+                            event.results.len()
+                        );
                         let btn = ui.add(
                             egui::Button::new(label).fill(if is_selected {
                                 Color32::from_rgb(50, 70, 110)
@@ -293,7 +309,7 @@ pub fn event_log_panel(
                     ui.separator();
                     ui.heading(format!("Detail — round {}", event.round));
                     egui::ScrollArea::vertical()
-                        .max_height(200.0)
+                        .max_height(320.0)
                         .show(ui, |ui| {
                             for result in &event.results {
                                 crate::render_result_detail(ui, result);

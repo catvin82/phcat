@@ -1,14 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub tool: ToolKind,
     pub context: Value,
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolKind {
     ResolveCombat,
     ResolveDiplomacy,
@@ -32,7 +32,7 @@ pub enum ToolKind {
     ResolveMilitaryPosture,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     pub tool: ToolKind,
     pub description: String,
@@ -40,33 +40,43 @@ pub struct ToolResult {
     pub narrative_hint: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Outcome {
     Combat(CombatOutcomeData),
     Diplomacy(DiplomaticResultData),
     Economy(EconomyResultData),
-    Population(PopulationResult),
-    Technology(TechnologyResult),
-    Internal(InternalResult),
-    Trade(TradeResult),
-    Flavor(String),
+    /// `resolve_population` and `resolve_migration` both report demographic
+    /// change, so they share a variant and differ by which payload is `Some`.
+    Population {
+        population: Option<PopulationResultData>,
+        migration: Option<MigrationResultData>,
+    },
+    /// `resolve_technology` and `resolve_innovation` likewise.
+    Technology {
+        technology: Option<TechnologyResultData>,
+        innovation: Option<InnovationResultData>,
+    },
+    Internal(InternalResultData),
+    Trade(TradeResultData),
+    Military(MilitaryPostureData),
+    Flavor(FlavorData),
     Error(ValidationError),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValidationError {
     pub valid: bool,
     pub errors: Vec<FieldError>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldError {
     pub field: String,
     pub error: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrengthLevel {
     Weak,
@@ -75,7 +85,7 @@ pub enum StrengthLevel {
     Overwhelming,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeverageLevel {
     Low,
@@ -84,7 +94,7 @@ pub enum LeverageLevel {
     Decisive,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImpactLevel {
     Minor,
@@ -93,7 +103,7 @@ pub enum ImpactLevel {
     Catastrophic,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PopulationTrend {
     Growing,
@@ -102,7 +112,7 @@ pub enum PopulationTrend {
     Collapsing,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgressLevel {
     Slow,
@@ -111,7 +121,7 @@ pub enum ProgressLevel {
     Breakthrough,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RebelType {
     EthnicMinority,
@@ -121,7 +131,7 @@ pub enum RebelType {
     Religious,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportLevel {
     None,
@@ -130,7 +140,7 @@ pub enum SupportLevel {
     Full,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SuccessionType {
     Death,
@@ -140,7 +150,7 @@ pub enum SuccessionType {
     Transfer,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeaderQuality {
     Capable,
@@ -150,7 +160,7 @@ pub enum LeaderQuality {
     Outsider,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LegitimacyLevel {
     Clear,
@@ -159,7 +169,7 @@ pub enum LegitimacyLevel {
     Unclear,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReformArea {
     Political,
@@ -170,7 +180,7 @@ pub enum ReformArea {
     Religious,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReformDirection {
     Liberalize,
@@ -180,7 +190,7 @@ pub enum ReformDirection {
     Secularize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AmbitionLevel {
     Minimal,
@@ -189,7 +199,7 @@ pub enum AmbitionLevel {
     Revolutionary,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResistanceLevel {
     Low,
@@ -198,7 +208,7 @@ pub enum ResistanceLevel {
     Violent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScandalType {
     Corruption,
@@ -209,7 +219,7 @@ pub enum ScandalType {
     EnvironmentalDisaster,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SeverityLevel {
     Minor,
@@ -218,7 +228,7 @@ pub enum SeverityLevel {
     Catastrophic,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InvolvedLevel {
     Leader,
@@ -228,7 +238,7 @@ pub enum InvolvedLevel {
     PublicFigure,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExposureType {
     Media,
@@ -238,7 +248,7 @@ pub enum ExposureType {
     Accident,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrisisType {
     Constitutional,
@@ -248,7 +258,7 @@ pub enum CrisisType {
     FederalCentral,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrisisTrigger {
     ElectionDispute,
@@ -258,7 +268,7 @@ pub enum CrisisTrigger {
     Impeachment,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntensityLevel {
     Low,
@@ -267,7 +277,7 @@ pub enum IntensityLevel {
     Critical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstitutionStrength {
     Strong,
@@ -276,7 +286,7 @@ pub enum InstitutionStrength {
     Fragile,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoupType {
     Military,
@@ -286,7 +296,7 @@ pub enum CoupType {
     Hybrid,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeedLevel {
     Quick,
@@ -294,7 +304,7 @@ pub enum SpeedLevel {
     Chaotic,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CombatOutcome {
     DecisiveVictory,
@@ -304,7 +314,7 @@ pub enum CombatOutcome {
     Defeat,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiplomaticResult {
     Accepted,
@@ -313,7 +323,7 @@ pub enum DiplomaticResult {
     Ignored,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EconomyResult {
     Positive,
@@ -321,40 +331,40 @@ pub enum EconomyResult {
     Mixed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PopulationResult {
+pub enum PopulationKind {
     Growth,
     Decline,
     Stabilization,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TechnologyResult {
+pub enum TechnologyKind {
     Breakthrough,
     Progress,
     Stagnation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum InternalResult {
+pub enum InternalKind {
     StabilityGain,
     StabilityLoss,
     Continuity,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum TradeResult {
+pub enum TradeKind {
     Established,
     Expanded,
     Reduced,
     Terminated,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerrainBonus {
     None,
@@ -363,7 +373,7 @@ pub enum TerrainBonus {
     Neutral,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForceSize {
     Small,
@@ -372,7 +382,7 @@ pub enum ForceSize {
     Full,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MilitaryAction {
     Deploy,
@@ -382,7 +392,7 @@ pub enum MilitaryAction {
     Demobilize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiplomaticAction {
     Demand,
@@ -394,7 +404,7 @@ pub enum DiplomaticAction {
     Embargo,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AllianceAction {
     Form,
@@ -403,7 +413,7 @@ pub enum AllianceAction {
     Dissolve,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TradeAction {
     ProposeTrade,
@@ -412,7 +422,7 @@ pub enum TradeAction {
     ImposeTariffs,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EconomicEvent {
     WarSpending,
@@ -425,7 +435,7 @@ pub enum EconomicEvent {
     Stimulus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Duration {
     Short,
@@ -434,7 +444,7 @@ pub enum Duration {
     Permanent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockadeAction {
     ImposeBlockade,
@@ -443,7 +453,7 @@ pub enum BlockadeAction {
     ProtectConvoys,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavalStrength {
     Weak,
@@ -452,7 +462,7 @@ pub enum NavalStrength {
     Dominant,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationType {
     Refugees,
@@ -462,7 +472,7 @@ pub enum MigrationType {
     Colonization,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationVolume {
     Small,
@@ -471,7 +481,7 @@ pub enum MigrationVolume {
     Mass,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InnovationSource {
     Domestic,
@@ -480,7 +490,7 @@ pub enum InnovationSource {
     ReverseEngineered,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Adaptation {
     Direct,
@@ -488,7 +498,7 @@ pub enum Adaptation {
     Improved,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomTechCategory {
     Military,
@@ -499,7 +509,7 @@ pub enum CustomTechCategory {
     Social,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomNameTarget {
     Region,
@@ -509,7 +519,7 @@ pub enum CustomNameTarget {
     Treaty,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenameDuration {
     Short,
@@ -518,7 +528,7 @@ pub enum RenameDuration {
     Permanent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenamePerspective {
     SelfPerspective,
@@ -527,9 +537,29 @@ pub enum RenamePerspective {
     Contemporary,
 }
 
-// ---- Data wrappers for Outcome variants (carry structured data) ----
+// ---- Qualitative input levels shared by the remaining resolvers ----
+//
+// TOOL_SYSTEM.md gives each tool its own vocabulary. They are kept as distinct
+// enums (rather than one generic `Level`) so a bad value is a type error at the
+// call site instead of a string that fails validation at runtime.
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebellionStrength {
+    Minor,
+    Moderate,
+    Significant,
+    Major,
+}
+
+// ---- Data wrappers for Outcome variants (carry structured data) ----
+//
+// Field names follow the "Engine returns" JSON blocks in TOOL_SYSTEM.md so a
+// detail response can quote them directly. Fields the engine cannot yet model
+// (fortifications destroyed, naval losses, ...) are omitted rather than faked;
+// the detail layer narrates around what is actually known.
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CombatOutcomeData {
     pub outcome: CombatOutcome,
     pub winner: Option<String>,
@@ -537,17 +567,124 @@ pub struct CombatOutcomeData {
     pub casualties_defender: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiplomaticResultData {
     pub result: DiplomaticResult,
     pub relation_change: i32,
     pub new_relation_score: i32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EconomyResultData {
     pub result: EconomyResult,
     pub treasury_impact: f64,
+}
+
+/// `resolve_population` — region-level demographic change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PopulationResultData {
+    pub change: i64,
+    pub growth_rate: f64,
+    pub migration_in: i64,
+    pub migration_out: i64,
+    pub duration_turns: u32,
+    pub labor_force_impact: f64,
+    pub tax_base_impact: f64,
+}
+
+/// `resolve_migration` — movement between two polities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MigrationResultData {
+    pub migrants: i64,
+    pub success_rate: f64,
+    pub arrival_time: u32,
+    pub origin_impact: f64,
+    pub destination_impact: f64,
+    pub tension_created: bool,
+    pub integration_success: f64,
+}
+
+/// `resolve_technology` — research progress.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TechnologyResultData {
+    pub research_points: i64,
+    pub unlock_chance: f64,
+    pub time_to_unlock: u32,
+    pub existing_tech_bonus: f64,
+    pub spending: f64,
+}
+
+/// `resolve_innovation` — adopting an existing technology.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InnovationResultData {
+    pub adopted: bool,
+    pub military_bonus: f64,
+    pub economic_bonus: f64,
+    pub cost: f64,
+    pub time_to_deploy: u32,
+    pub countermeasures_possible: bool,
+    pub arms_race_triggered: bool,
+}
+
+/// The six `resolve_*` internal-affairs tools, plus the shared shape they all
+/// report through. `kind` says which subcategory produced it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InternalResultData {
+    pub kind: InternalKind,
+    /// Which tool produced this, so the detail layer can pick a prompt.
+    pub tool: ToolKind,
+    pub stability_impact: i32,
+    /// True when the government/incumbent came through intact.
+    pub government_survived: bool,
+    /// True when the event achieved what the initiator wanted.
+    pub succeeded: bool,
+    pub casualties_civilians: u32,
+    pub casualties_military: u32,
+    pub duration_turns: u32,
+    /// 0.0..1.0 — how likely the event recurs.
+    pub risk_of_recurrence: f64,
+    pub headline: String,
+}
+
+/// `resolve_alliance` / `resolve_trade` / `resolve_trade_flow`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TradeResultData {
+    pub kind: TradeKind,
+    pub success: bool,
+    /// Alliance stability, or trade dependency risk, depending on `kind`.
+    pub score: f64,
+    pub volume: f64,
+    pub revenue_from: f64,
+    pub revenue_to: f64,
+    pub duration_turns: u32,
+    pub headline: String,
+}
+
+/// `resolve_military_posture` — movement without combat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MilitaryPostureData {
+    pub success: bool,
+    pub units_moved: u32,
+    pub supply_cost: f64,
+    pub time_taken: u32,
+    pub defensive_bonus: f64,
+    pub provokes_response: bool,
+    pub response_polity: Option<String>,
+}
+
+/// `create_new_technology` / `create_custom_name` / `rename_polity_temporary`.
+///
+/// Flavor tools never change engine mechanics; they only record a narrative
+/// override the UI and future prompts can reference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FlavorData {
+    /// The name as it should now be displayed.
+    pub display_name: String,
+    /// Engine id that was overridden (region/polity/event id), if any.
+    pub target_id: Option<String>,
+    pub narrative_effect: String,
+    /// Turns until the override lapses; `None` means permanent.
+    pub expires_after: Option<u32>,
 }
 
 #[cfg(test)]

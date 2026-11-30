@@ -113,7 +113,7 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
         if *count >= 5 {
             let cat_name = format!("{:?}", call.tool);
             results.push(ToolResult {
-                tool: call.tool.clone(),
+                tool: call.tool,
                 description: call.description,
                 outcome: crate::tools::Outcome::Error(crate::tools::ValidationError {
                     valid: false,
@@ -129,7 +129,7 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
         // Check total limit (15)
         if accepted.len() >= 15 {
             results.push(ToolResult {
-                tool: call.tool.clone(),
+                tool: call.tool,
                 description: call.description,
                 outcome: crate::tools::Outcome::Error(crate::tools::ValidationError {
                     valid: false,

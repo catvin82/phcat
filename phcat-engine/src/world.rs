@@ -4,7 +4,7 @@ use crate::ids::{PolityId, RegionId};
 use crate::tools::ToolCall;
 use crate::turn::GameEvent;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorldState {
     pub date: String,
     pub round: u32,
@@ -18,7 +18,7 @@ pub struct WorldState {
     pub settings: GameSettings,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Polity {
     pub id: PolityId,
     pub name: String,
@@ -28,7 +28,7 @@ pub struct Polity {
     pub military_strength: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Region {
     pub id: RegionId,
     pub owner: Option<PolityId>,
@@ -37,7 +37,7 @@ pub struct Region {
     pub fortification: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Terrain {
     Plains,
     Forest,
@@ -47,19 +47,19 @@ pub enum Terrain {
     Urban,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
     pub a: PolityId,
     pub b: PolityId,
     pub score: i32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub difficulty: Difficulty,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Difficulty {
     Casual,
     Normal,

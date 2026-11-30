@@ -2,8 +2,7 @@ use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts, EguiPlugin};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
-    load_world, run_turn, save_world, Ai, GameEvent, Outcome, Polity, PolityId, Relation, StubAi,
-    ToolResult, WorldState,
+    load_world, run_turn, save_world, Ai, GameEvent, StubAi, ToolResult, WorldState,
 };
 
 use std::sync::OnceLock;
@@ -31,13 +30,13 @@ macro_rules! debug_log {
     };
 }
 
-mod ui_support;
 mod worldmap;
 mod states;
 mod overlay;
 mod vector_borders;
 mod config;
 mod hud;
+mod world_bridge;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -62,6 +61,10 @@ struct SelectedRegion(Option<String>);
 /// Persistent app configuration.
 #[derive(Resource)]
 struct ConfigRes(config::Config);
+
+/// Marks the region-overlay sprite so a system can toggle its visibility.
+#[derive(Component)]
+struct RegionOverlay;
 
 /// Event for advancing one turn.
 #[derive(Event)]
@@ -95,10 +98,14 @@ impl Default for CameraView {
 
 fn main() {
     debug_log!("phcat starting, debug={}", is_debug());
+    // Built first: the engine's starting world is generated from the map, so
+    // the map data has to exist before any resource is inserted.
+    let states = states::StateRes::default();
+
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(EguiPlugin)
-        .insert_resource(WorldRes(demo_world()))
+        .insert_resource(WorldRes(demo_world(&states.0)))
         .insert_resource(AiRes(Box::new(StubAi)))
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
@@ -106,7 +113,7 @@ fn main() {
         .insert_resource(ConfigRes(config::Config::load()))
         .insert_resource(SaveLoadFlags::default())
         .insert_resource(CameraView::default())
-        .insert_resource(states::StateRes::default())
+        .insert_resource(states)
         .add_event::<AdvanceTurn>()
         .add_systems(Startup, setup_world)
         .add_systems(
@@ -120,6 +127,7 @@ fn main() {
                 label_system,
                 advance_turn_system,
                 save_load_system,
+                region_overlay_visibility_system,
             ),
         )
         .run();
@@ -165,7 +173,11 @@ fn setup_world(
         Transform::from_xyz(0.0, 0.0, 1.0),
     ));
 
-    // Debug-only region overlay sprite at z=2.0.
+    // Region overlay sprite at z=2.0.
+    //
+    // Built only in debug runs (the region map is expensive and nothing else
+    // uses it), but *shown* per the `show_regions` config toggle. It used to be
+    // gated on `--debug` alone, which made the Settings checkbox decorative.
     if is_debug() {
         let region_img = overlay::region_overlay_image(&state_res).clone();
         let region_handle = images.add(region_img);
@@ -177,6 +189,7 @@ fn setup_world(
                 ..Default::default()
             },
             Transform::from_xyz(0.0, 0.0, 2.0),
+            RegionOverlay,
         ));
     }
 
@@ -340,26 +353,16 @@ fn debug_overlay_system(
         });
 }
 
-/// A small starting scenario.
-fn demo_world() -> WorldState {
-    let mut w = WorldState::new(0);
-    w.date = "Spring 2020".to_string();
-
-    let france = PolityId("polity_france".into());
-    let england = PolityId("polity_england".into());
-    let dutch = PolityId("polity_dutch".into());
-
-    w.polities = vec![
-        Polity { id: france.clone(), name: "France".into(), color: [0.29, 0.47, 0.80], treasury: 480_000.0, tax_rate: 0.22, military_strength: 7.5 },
-        Polity { id: england.clone(), name: "England".into(), color: [0.80, 0.29, 0.33], treasury: 310_000.0, tax_rate: 0.25, military_strength: 5.0 },
-        Polity { id: dutch.clone(), name: "Dutch Republic".into(), color: [0.95, 0.65, 0.20], treasury: 265_000.0, tax_rate: 0.18, military_strength: 2.5 },
-    ];
-    w.relations = vec![
-        Relation { a: france.clone(), b: england.clone(), score: -45 },
-        Relation { a: france.clone(), b: dutch.clone(), score: -20 },
-        Relation { a: england.clone(), b: dutch.clone(), score: 35 },
-    ];
-    w
+/// The starting scenario: the real map, bridged into the engine.
+///
+/// Replaces the old hardcoded 3-polity stub, which had no regions at all and
+/// therefore made every `resolve_combat` / `resolve_diplomacy` /
+/// `resolve_economy` call fail stage-2 ID validation.
+///
+/// `states` is passed in rather than read from the `StateRes` resource so this
+/// stays a plain function the tests can call directly.
+fn demo_world(states: &states::States) -> WorldState {
+    world_bridge::world_from_states(states, 0)
 }
 
 /// Thin dispatcher: applies style + scale, then calls each HUD element.
@@ -375,20 +378,36 @@ fn ui_system(
     mut advance_events: EventWriter<AdvanceTurn>,
 ) {
     let scale = config_res.0.appearance.ui_scale;
+    // Panel opacity comes from config rather than a hardcoded 224, so the
+    // Settings slider now actually changes the panels.
+    let opacity = 1.0 - config_res.0.appearance.panel_alpha;
     let ctx = contexts.ctx_mut();
     if (ctx.pixels_per_point() - scale).abs() > 0.001 {
         ctx.set_pixels_per_point(scale);
     }
     hud::apply_style(ctx);
 
-    hud::top_bar(ctx, &world_res.0, &mut flags, &mut advance_events);
-    hud::polities_panel(ctx, &world_res);
-    hud::event_log_panel(ctx, &world_res, &mut selected);
-    hud::selected_state_panel(ctx, &state_res, &selected_state);
+    hud::top_bar(ctx, &world_res.0, &mut flags, &mut advance_events, opacity);
+    hud::polities_panel(ctx, &world_res, opacity);
+    hud::event_log_panel(ctx, &world_res, &mut selected, opacity);
+    hud::selected_state_panel(ctx, &state_res, &selected_state, opacity);
     if is_debug() {
-        hud::selected_region_panel(ctx, &state_res, &selected_region);
+        hud::selected_region_panel(ctx, &state_res, &selected_region, opacity);
     }
     hud::settings_window(ctx, &mut config_res.0, &mut flags);
+}
+/// Show or hide the region overlay to match the `show_regions` setting.
+///
+/// Only meaningful in debug runs, since that is the only time the sprite is
+/// spawned; in a normal run this is a no-op.
+fn region_overlay_visibility_system(
+    mut query: Query<&mut Visibility, With<RegionOverlay>>,
+    config: Res<ConfigRes>,
+) {
+    let visible = config.0.appearance.show_regions;
+    for mut vis in query.iter_mut() {
+        *vis = if visible { Visibility::Visible } else { Visibility::Hidden };
+    }
 }
 
 /// Handles Save/Load button flags.
@@ -414,42 +433,29 @@ fn save_load_system(
     }
 }
 
+/// Plain-text rendering of an event's resolved calls.
+///
+/// Shares the engine's detail renderer with the on-screen panel so the two
+/// cannot drift apart.
 pub fn render_event_details(results: &[ToolResult]) -> String {
-    let mut out = String::new();
-    for result in results {
-        out.push_str(&result.description);
-        out.push('\n');
-        match &result.outcome {
-            Outcome::Error(ve) => {
-                for err in &ve.errors {
-                    out.push_str(&format!("{}: {}", err.field, err.error));
-                    out.push('\n');
-                }
-            }
-            other => {
-                out.push_str(&format!("{:?}", other));
-                out.push('\n');
-            }
-        }
-        out.push_str(&result.narrative_hint);
-        out.push('\n');
-    }
-    out
+    phcat_engine::render_event(results)
 }
 
+/// Render one resolved tool call for the event detail panel.
+///
+/// Delegates to the engine's detail layer, which writes a per-category
+/// narrative from the resolved numbers. This used to print `{:?}` of the
+/// outcome, which was accurate but unreadable.
 fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
-    ui.label(&result.description);
-    match &result.outcome {
-        Outcome::Error(ve) => {
-            for err in &ve.errors {
-                ui.colored_label(egui::Color32::RED, format!("{}: {}", err.field, err.error));
-            }
-        }
-        other => {
-            ui.label(format!("{:?}", other));
+    let rendered = phcat_engine::render_detail(result);
+    for line in rendered.lines() {
+        if line.starts_with("  • ") {
+            ui.colored_label(egui::Color32::RED, line.trim_start());
+        } else {
+            ui.label(line);
         }
     }
-    ui.label(&result.narrative_hint);
+    ui.add_space(4.0);
     ui.separator();
 }
 
@@ -528,9 +534,66 @@ mod tests {
 
     #[test]
     fn demo_world_has_polities() {
-        let w = demo_world();
-        assert_eq!(w.polities.len(), 3);
-        assert_eq!(w.relations.len(), 3);
+        // The bridge builds one polity per country; the map has ~250. The
+        // exact count is asserted in states.rs tests (slow, ~40s), so here we
+        // only pin the shape the HUD depends on.
+        let w = demo_world(&mini_states());
+        assert_eq!(w.polities.len(), 2);
+        assert_eq!(w.regions.len(), 4);
+    }
+
+    /// Minimal map for the app-level tests, so they stay fast.
+    fn mini_states() -> states::States {
+        use std::collections::HashMap;
+        let mut s = states::States {
+            states: HashMap::new(),
+            countries: HashMap::new(),
+            regions: HashMap::new(),
+            region_list: Vec::new(),
+            region_map: Vec::new(),
+            rmap_w: 0,
+            rmap_h: 0,
+            state_map: Vec::new(),
+            map_w: 0,
+            map_h: 0,
+            state_list: Vec::new(),
+        };
+        for (cid, name) in [("country_france", "France"), ("country_england", "England")] {
+            s.countries.insert(
+                cid.to_string(),
+                states::Country {
+                    id: cid.to_string(),
+                    display: name.to_string(),
+                    iso_a2: String::new(),
+                    iso_a3: String::new(),
+                    color: [0.5, 0.5, 0.8],
+                    centroid_lon: 0.0,
+                    centroid_lat: 0.0,
+                    state_ids: Vec::new(),
+                },
+            );
+        }
+        for (rid, cid) in [
+            ("region_0", "country_france"),
+            ("region_1", "country_france"),
+            ("region_2", "country_england"),
+            ("region_3", "country_england"),
+        ] {
+            s.regions.insert(
+                rid.to_string(),
+                states::Region {
+                    id: rid.to_string(),
+                    display: rid.to_string(),
+                    country_id: cid.to_string(),
+                    state_ids: Vec::new(),
+                    color: [0.5, 0.5, 0.5],
+                    centroid_lon: 0.0,
+                    centroid_lat: 0.0,
+                    population: 1_000,
+                },
+            );
+        }
+        s
     }
 
     #[test]
@@ -538,7 +601,7 @@ mod tests {
         let result = ToolResult {
             tool: phcat_engine::ToolKind::ResolveCombat,
             description: "attacker strikes".into(),
-            outcome: Outcome::Error(ValidationError {
+            outcome: phcat_engine::Outcome::Error(ValidationError {
                 valid: false,
                 errors: vec![FieldError { field: "attacker".into(), error: "x".into() }],
             }),

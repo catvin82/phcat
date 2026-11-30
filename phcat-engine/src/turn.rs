@@ -3,7 +3,7 @@ use crate::tools::ToolResult;
 use crate::world::WorldState;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameEvent {
     pub id: u64,
     pub round: u32,
@@ -12,7 +12,7 @@ pub struct GameEvent {
     pub framing: EventFraming,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventFraming {
     pub ongoing_tensions: String,
     pub player_opportunities: String,
