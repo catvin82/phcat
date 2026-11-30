@@ -36,6 +36,7 @@ mod worldmap;
 mod states;
 mod overlay;
 mod vector_borders;
+mod config;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -57,6 +58,10 @@ struct SelectedState(Option<String>);
 #[derive(Resource, Default)]
 struct SelectedRegion(Option<String>);
 
+/// Persistent app configuration.
+#[derive(Resource)]
+struct ConfigRes(config::Config);
+
 /// Event for advancing one turn.
 #[derive(Event)]
 struct AdvanceTurn;
@@ -66,6 +71,7 @@ struct AdvanceTurn;
 struct SaveLoadFlags {
     save: bool,
     load: bool,
+    settings: bool,
 }
 
 /// Camera pan/zoom state.
@@ -98,6 +104,7 @@ fn main() {
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
         .insert_resource(SelectedRegion::default())
+        .insert_resource(ConfigRes(config::Config::load()))
         .insert_resource(SaveLoadFlags::default())
         .insert_resource(CameraView::default())
         .insert_resource(states::StateRes::default())
@@ -317,6 +324,8 @@ fn click_select_system(
             })
         });
     }
+
+    debug_log!("setup_world: camera + sprites spawned");
 }
 
 /// Debug overlay: shows camera/sprite state and image stats in a corner.
@@ -442,38 +451,67 @@ fn ui_system(
     state_res: Res<states::StateRes>,
     selected_state: Res<SelectedState>,
     selected_region: Res<SelectedRegion>,
+    mut config_res: ResMut<ConfigRes>,
     mut contexts: EguiContexts,
     mut selected: ResMut<SelectedEvent>,
     mut flags: ResMut<SaveLoadFlags>,
     mut advance_events: EventWriter<AdvanceTurn>,
 ) {
+    // Apply UI scale from config.
+    contexts.ctx_mut().set_pixels_per_point(config_res.0.appearance.ui_scale);
     main_ui_style(contexts.ctx_mut());
     let world = &world_res.0;
     let ctx = contexts.ctx_mut();
 
-    egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.heading("PHCAT");
-            ui.label("|");
-            ui.label(&world.date);
-            ui.label("|");
-            ui.label(format!("Round {}", world.round));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Load").clicked() {
-                    flags.load = true;
-                }
-                if ui.button("Save").clicked() {
-                    flags.save = true;
-                }
-                if ui
-                    .add(egui::Button::new("Advance Turn").fill(egui::Color32::from_rgb(70, 110, 180)))
-                    .clicked()
-                {
-                    advance_events.send(AdvanceTurn);
-                }
+    egui::Window::new("PHCAT")
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
+        .resizable(false)
+        .title_bar(false)
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(egui::Color32::from_rgba_premultiplied(33, 31, 38, 224))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(73, 69, 79, 255)))
+                .rounding(egui::Rounding::same(12.0))
+                .shadow(egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 2.0),
+                    blur: 8.0,
+                    spread: 0.0,
+                    color: egui::Color32::from_rgba_premultiplied(0, 0, 0, 128),
+                })
+                .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(
+                    egui::RichText::new("PHCAT").font(egui::FontId::proportional(18.0)).color(egui::Color32::from_rgb(230, 224, 233)),
+                ));
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(&world.date).color(egui::Color32::from_rgb(202, 196, 208)));
+                ui.label(egui::RichText::new(format!("Round {}", world.round)).color(egui::Color32::from_rgb(202, 196, 208)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(
+                        egui::RichText::new("Load").color(egui::Color32::from_rgb(208, 188, 255)),
+                    ).frame(false)).clicked() {
+                        flags.load = true;
+                    }
+                    if ui.add(egui::Button::new(
+                        egui::RichText::new("Save").color(egui::Color32::from_rgb(208, 188, 255)),
+                    ).frame(false)).clicked() {
+                        flags.save = true;
+                    }
+                    if ui.add(egui::Button::new(
+                        egui::RichText::new("Advance Turn").color(egui::Color32::from_rgb(56, 30, 114)),
+                    ).fill(egui::Color32::from_rgb(208, 188, 255))).clicked() {
+                        advance_events.send(AdvanceTurn);
+                    }
+                    if ui.add(egui::Button::new(
+                        egui::RichText::new("⚙").color(egui::Color32::from_rgb(202, 196, 208)),
+                    ).frame(false)).clicked() {
+                        flags.settings = true;
+                    }
+                });
             });
         });
-    });
 
     egui::Window::new("Polities")
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
@@ -613,6 +651,40 @@ fn ui_system(
                 }
             }
         });
+
+    // Settings window (toggled by the gear button).
+    if flags.settings {
+        flags.settings = false;
+        egui::Window::new("Settings")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .resizable(false)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(egui::Color32::from_rgba_premultiplied(15, 13, 19, 235))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(73, 69, 79)))
+                    .rounding(egui::Rounding::same(16.0))
+                    .inner_margin(egui::Margin::same(20.0)),
+            )
+            .show(ctx, |ui| {
+                ui.add(egui::Label::new(
+                    egui::RichText::new("Appearance").font(egui::FontId::proportional(18.0)).color(egui::Color32::from_rgb(230, 224, 233)),
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("UI Scale");
+                    ui.add(egui::DragValue::new(&mut config_res.0.appearance.ui_scale).speed(0.05).clamp_range(0.5..=3.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Panel Transparency");
+                    ui.add(egui::DragValue::new(&mut config_res.0.appearance.panel_alpha).speed(0.01).clamp_range(0.0..=0.9));
+                });
+                ui.checkbox(&mut config_res.0.appearance.show_regions, "Show region overlay (debug)");
+                ui.add_space(8.0);
+                if ui.button("Save Config").clicked() {
+                    config_res.0.save();
+                }
+            });
+    }
 }
 
 /// System that handles Save/Load button flags by calling the engine's
