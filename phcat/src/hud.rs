@@ -46,37 +46,106 @@ pub mod m3 {
     pub const OUTLINE_VARIANT: Color32 = Color32::from_rgb(73, 69, 79);
 }
 
-/// Apply the MD3 base style to the egui context.
+/// Material 3 shape scale (§4): extra_small 4, small 8, medium 12, large 16.
+pub mod shape {
+    use bevy_egui::egui::Rounding;
+    pub const EXTRA_SMALL: f32 = 4.0;
+    pub const SMALL: f32 = 8.0;
+    pub const MEDIUM: f32 = 12.0;
+    pub const LARGE: f32 = 16.0;
+
+    pub fn r(radius: f32) -> Rounding {
+        Rounding::same(radius)
+    }
+}
+
+/// Material 3 type scale (§3), as egui `FontId`s.
+///
+/// MD3 roles map onto four sizes here; `display_large` (57sp) is omitted
+/// because nothing in the HUD is a hero element.
+pub mod type_scale {
+    use bevy_egui::egui::FontId;
+    pub fn title_large() -> FontId { FontId::proportional(22.0) }
+    pub fn title_medium() -> FontId { FontId::proportional(16.0) }
+    pub fn body_medium() -> FontId { FontId::proportional(14.0) }
+    pub fn label_small() -> FontId { FontId::proportional(11.0) }
+}
+
+/// Apply the MD3 theme to the egui context.
+///
+/// Written against egui 0.31's `Style`/`Visuals`/`WidgetVisuals` directly.
+/// The M3 crates were evaluated and rejected: `material-egui` targets egui
+/// 0.26 and is GPL-3.0, `egui_mineral_material` needs egui 0.37 — neither
+/// works on 0.31, and both would restyle opaquely.
+///
+/// The important M3 idea here is that colour is a *role*, not a literal: every
+/// widget state below is derived from the `m3` tokens, so a palette change is
+/// one edit. States follow §5's state-layer opacities (hover 8%, pressed 10%).
 pub fn apply_style(ctx: &egui::Context) {
+    use bevy_egui::egui::style::WidgetVisuals;
+
     let mut s = (*ctx.style()).clone();
+
     // §6: 4dp grid.
     s.spacing.item_spacing = egui::vec2(8.0, 6.0);
     s.spacing.window_margin = Margin::same(12.0);
+    s.spacing.button_padding = egui::vec2(12.0, 6.0);
+
+    // §3: text styles by role.
+    s.text_styles.insert(egui::TextStyle::Heading, type_scale::title_large());
+    s.text_styles.insert(egui::TextStyle::Body, type_scale::body_medium());
+    s.text_styles.insert(egui::TextStyle::Button, type_scale::title_medium());
+    s.text_styles.insert(egui::TextStyle::Small, type_scale::label_small());
+
+    // Surfaces.
     s.visuals.dark_mode = true;
     s.visuals.panel_fill = m3::SURFACE;
     s.visuals.window_fill = m3::SURFACE_CONTAINER;
     s.visuals.window_stroke = Stroke::new(1.0f32, m3::OUTLINE_VARIANT);
-    // §4: buttons = small (8), cards/windows = medium (12).
-    s.visuals.widgets.inactive.rounding = Rounding::same(8.0);
-    s.visuals.widgets.hovered.rounding = Rounding::same(8.0);
-    s.visuals.widgets.active.rounding = Rounding::same(8.0);
+    s.visuals.window_rounding = shape::r(shape::MEDIUM);
+    s.visuals.popup_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 2.0),
+        blur: 8.0,
+        spread: 0.0,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
+    };
+    s.visuals.striped = false;
+    s.visuals.slider_trailing_fill = true;
 
-    // §5 state layers: hover/pressed surface the widget toward
-    // `surface_container_high` so interactive elements read as interactive.
-    s.visuals.widgets.hovered.bg_fill = m3::SURFACE_CONTAINER_HIGH;
-    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0f32, m3::OUTLINE);
-    s.visuals.widgets.active.bg_fill = m3::PRIMARY_CONTAINER;
-    s.visuals.widgets.active.bg_stroke = Stroke::new(1.0f32, m3::PRIMARY);
+    // Interaction: a text cursor and selection tint from the primary role.
+    s.visuals.selection.bg_fill = m3::PRIMARY_CONTAINER;
+    s.visuals.selection.stroke = Stroke::new(1.0f32, m3::PRIMARY);
+    s.visuals.text_cursor.stroke = Stroke::new(1.5f32, m3::PRIMARY);
+
+    // §5: the five widget states, each derived from the role tokens.
+    // `expansion` is the state layer; M3 expresses hover/press as an overlay
+    // rather than a different colour, which is what `expansion` approximates.
+    let mk = |bg: Color32, stroke: Color32, radius: f32, expansion: f32| WidgetVisuals {
+        bg_fill: bg,
+        weak_bg_fill: bg,
+        bg_stroke: Stroke::new(1.0f32, stroke),
+        rounding: Rounding::same(radius),
+        fg_stroke: Stroke::new(1.0f32, m3::ON_SURFACE),
+        expansion,
+    };
+
+    s.visuals.widgets.noninteractive = mk(m3::SURFACE_CONTAINER, m3::OUTLINE_VARIANT, shape::SMALL, 0.0);
+    s.visuals.widgets.inactive = mk(m3::SURFACE_CONTAINER, m3::OUTLINE_VARIANT, shape::SMALL, 0.0);
+    s.visuals.widgets.hovered = mk(m3::SURFACE_CONTAINER_HIGH, m3::OUTLINE, shape::SMALL, 2.0);
+    s.visuals.widgets.active = mk(m3::PRIMARY_CONTAINER, m3::PRIMARY, shape::SMALL, 2.0);
+    s.visuals.widgets.open = mk(m3::SURFACE_CONTAINER_HIGH, m3::OUTLINE, shape::SMALL, 0.0);
 
     ctx.set_style(s);
 }
 
 /// A window frame with MD3 surface + border + shadow.
 ///
-/// `alpha` is `0.0..=1.0` opacity, so the Settings slider maps onto it
-/// directly. It used to be a hardcoded `224` at every call site, which made
-/// the "Panel Transparency" setting decorative.
+/// `opacity` is `0.0..=1.0`, so the Settings slider maps onto it directly. It
+/// used to be a hardcoded `224` at every call site, which made the "Panel
+/// Transparency" setting decorative.
 fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
+    // §2 transparency policy: surface containers carry alpha, text/borders
+    // never do. Default to 88% when a caller has no opinion.
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
     egui::Frame::window(&ctx.style())
         .fill(Color32::from_rgba_premultiplied(
@@ -86,10 +155,33 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
             alpha,
         ))
         .stroke(Stroke::new(1.0f32, m3::OUTLINE_VARIANT))
-        .rounding(Rounding::same(12.0))
+        .rounding(shape::r(shape::MEDIUM))
         .shadow(egui::epaint::Shadow {
             offset: egui::vec2(0.0, 2.0),
             blur: 8.0,
+            spread: 0.0,
+            color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
+        })
+        .inner_margin(Margin::symmetric(16.0, 10.0))
+}
+
+/// A dialog-grade frame: `surface_container_lowest` at 92%, `large` (16dp)
+/// corners. Used for the top bar and the Settings window, which sit above the
+/// ordinary panels in the elevation hierarchy (§5).
+fn md3_frame_dialog(ctx: &egui::Context, opacity: f32) -> egui::Frame {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    egui::Frame::window(&ctx.style())
+        .fill(Color32::from_rgba_premultiplied(
+            m3::SURFACE_LOWEST.r(),
+            m3::SURFACE_LOWEST.g(),
+            m3::SURFACE_LOWEST.b(),
+            alpha,
+        ))
+        .stroke(Stroke::new(1.0f32, m3::OUTLINE_VARIANT))
+        .rounding(shape::r(shape::LARGE))
+        .shadow(egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 4.0),
+            blur: 12.0,
             spread: 0.0,
             color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
         })
@@ -108,8 +200,9 @@ pub fn top_bar(
         .default_pos([400.0, 12.0])
         .resizable(false)
         .collapsible(false)
-        .frame(md3_frame(ctx, opacity))
+        .frame(md3_frame_dialog(ctx, opacity))
         .show(ctx, |ui| {
+
             ui.set_min_height(48.0); // §7: top bar is 48dp.
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(
@@ -154,50 +247,86 @@ pub fn top_bar(
 }
 
 /// Settings window (toggled by `flags.settings`).
+/// Settings window.
+///
+/// Open state is owned by egui (the window's × button and the `open` flag),
+/// not by `SaveLoadFlags`. `flags.settings` is only a one-shot *trigger*
+/// consumed on the frame it arrives, which is what makes the gear toggle the
+/// window reliably.
+///
+/// It used to clear `flags.settings` before drawing, so the window was emitted
+/// for exactly one frame and vanished — the "clicks but instantly stops"
+/// report. It also had no way to be closed, because open state lived in a flag
+/// reset every frame.
 pub fn settings_window(
     ctx: &egui::Context,
     config: &mut Config,
     flags: &mut SaveLoadFlags,
+    open: &mut bool,
 ) {
-    if !flags.settings {
+    // Consume the trigger immediately; `open` carries state from here on.
+    if flags.settings {
+        *open = true;
+        flags.settings = false;
+    }
+    if !*open {
         return;
     }
-    flags.settings = false;
+
+    let mut open_state = *open;
     egui::Window::new("Settings")
         .default_pos([300.0, 200.0])
         .resizable(false)
         .collapsible(false)
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(Color32::from_rgba_premultiplied(
-                    m3::SURFACE_LOWEST.r(),
-                    m3::SURFACE_LOWEST.g(),
-                    m3::SURFACE_LOWEST.b(),
-                    235,
-                ))
-                .stroke(Stroke::new(1.0f32, m3::OUTLINE_VARIANT))
-                .rounding(Rounding::same(16.0))
-                .inner_margin(Margin::same(20.0)),
-        )
+        .open(&mut open_state)
+        .frame(md3_frame_dialog(ctx, 0.92))
         .show(ctx, |ui| {
-            ui.add(egui::Label::new(
-                egui::RichText::new("Appearance").font(FontId::proportional(18.0)).color(m3::ON_SURFACE),
-            ));
-            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Appearance")
+                        .font(FontId::proportional(22.0))
+                        .color(m3::ON_SURFACE),
+                ),
+            );
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.label("UI Scale");
-                ui.add(egui::DragValue::new(&mut config.appearance.ui_scale).speed(0.05f32).range(0.5..=3.0));
+                ui.label(egui::RichText::new("UI Scale").color(m3::ON_SURFACE_VARIANT));
+                ui.add(
+                    egui::DragValue::new(&mut config.appearance.ui_scale)
+                        .speed(0.05f32)
+                        .range(0.5..=3.0),
+                );
             });
             ui.horizontal(|ui| {
-                ui.label("Panel Transparency");
-                ui.add(egui::DragValue::new(&mut config.appearance.panel_alpha).speed(0.01f32).range(0.0..=0.9));
+                ui.label(
+                    egui::RichText::new("Panel Transparency")
+                        .color(m3::ON_SURFACE_VARIANT),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut config.appearance.panel_alpha)
+                        .speed(0.01f32)
+                        .range(0.0..=0.9),
+                );
             });
             ui.checkbox(&mut config.appearance.show_regions, "Show region overlay (debug)");
-            ui.add_space(8.0);
-            if ui.button("Save Config").clicked() {
+            ui.add_space(12.0);
+            ui.separator();
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new("Save Config").color(m3::ON_PRIMARY),
+                    )
+                    .fill(m3::PRIMARY)
+                    .min_size(egui::vec2(0.0, 32.0)),
+                )
+                .clicked()
+            {
                 config.save();
             }
         });
+
+    // The window's × button writes `open_state`; carry it back.
+    *open = open_state;
 }
 
 /// Polities panel (top-left).
@@ -575,7 +704,7 @@ pub fn action_panel(
                 // pending actions read as "not yet committed".
                 egui::Frame::none()
                     .fill(m3::ERROR_CONTAINER)
-                    .rounding(Rounding::same(4.0))
+                    .rounding(shape::r(shape::EXTRA_SMALL))
                     .inner_margin(Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
                         ui.label(

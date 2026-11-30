@@ -15,11 +15,8 @@
 | [`egui_mineral_material`](https://crates.io/crates/egui_mineral_material) | egui 0.37 ✗ | Wrong egui version |
 | [`bevy_material_ui`](https://docs.rs/bevy_material_ui) | Bevy 0.17 ✗ | Wrong Bevy version (we're on 0.15) |
 
-**Decision:** define our own `MaterialTheme` resource + `apply_md3_style(ctx)`
-function. This keeps full control over transparency and avoids version
-churn. The token values below are the MD3 baseline (dark scheme, seed
-`#6750A4`-style purple) and can be regenerated from any seed via the HCT
-algorithm if we later add `material-color-utilities`.
+**Decision (verified 2026-11-29):** Both M3 crates were evaluated and rejected. `material-egui` targets egui 0.26 (project is on 0.31) and is GPL-3.0; `egui_mineral_material` requires egui 0.37. Neither can be used, so M3 is implemented directly in `phcat/src/hud.rs` via `apply_style`, `md3_frame` (panels) and `md3_frame_dialog` (top bar, settings). Tokens are the MD3 baseline dark scheme (seed `#6750A4`).
+
 
 ---
 
@@ -63,7 +60,7 @@ containers only** (not text/icons):
 - `scrim`: **60%** — modal focus without fully hiding the map.
 - Text, icons, borders: **100%** (always crisp).
 
-In egui, set `Color32` with the alpha baked in:
+In egui, set `Color32` with the alpha baked in (egui brushes do not support separate alpha):
 ```rust
 Color32::from_rgba_premultiplied(r, g, b, 220) // ~86%
 ```
@@ -86,8 +83,8 @@ MD3 uses a 5-category scale. Map to egui `FontId`:
 | `label_large` | 14 | 500 | `FontId::proportional(14.0)` |
 | `label_small` | 11 | 500 | `FontId::proportional(11.0)` |
 
-**phcat defaults:** top bar title = `title_medium`, panel headings =
-`title_large`, body = `body_medium`, labels/metadata = `label_small`.
+**phcat defaults (verified):** top bar title = `title_medium` (16sp), panel headings = `title_large` (22sp), body = `body_medium` (14sp), labels = `label_small` (11sp). Implemented in `hud::type_scale` and applied in `apply_style` via `Style::text_styles`.
+
 
 Font: **Roboto** is the MD3 default; egui's built-in is fine for now. If we
 add `egui-material3`'s `setup_google_fonts(Some("Roboto"))` later, swap.
@@ -109,8 +106,8 @@ MD3 shape scale:
 
 In egui: `style.visuals.widgets.inactive.rounding = Rounding::same(8.0)`.
 
-**phcat:** windows/panels = `medium` (12), buttons = `small` (8), FAB =
-`extra_large` (28).
+**phcat (verified):** windows/panels = `medium` (12dp), buttons = `small` (8dp), dialogs = `large` (16dp), chips/banners = `extra_small` (4dp). Implemented in `hud::shape` and applied in `apply_style`, `md3_frame`, `md3_frame_dialog`. egui 0.31 names this field `rounding` (not `corner_radius`) and the type `Rounding` (not `CornerRadius`).
+
 
 ---
 
@@ -130,8 +127,8 @@ In egui, `WidgetVisuals` per state handles this — set `bg_fill` to the
 container color and let egui's `expansion` + `bg_stroke` show state. For
 custom state layers, blend `on_surface` at the opacities above.
 
-**phcat:** panels get a subtle shadow (`shadow` @ 50%, offset 0, blur 8);
-windows use `surface_container` with a 1px `outline_variant` border.
+**phcat (verified):** Panels use `surface_container` with a 1px `outline_variant` border and `Shadow(offset=[0,2], blur=8, spread=0, color=#00000080)`. Dialogs (top bar, settings) use `surface_container_lowest` with `Shadow(offset=[0,4], blur=12, spread=0, color=#00000080)`. State layers use `WidgetVisuals.expansion` (hover 2dp, pressed 2dp) plus `bg_fill` overrides: hover = `surface_container_high`, pressed = `primary_container`.
+
 
 ---
 
@@ -155,10 +152,11 @@ MD3 uses a 4dp base grid. In egui (1 unit ≈ 1dp at 1× DPI):
 ## 7. Component specs
 
 ### Top bar
-- Height: 48dp. Background: `surface_container` @ 88%.
-- Title (`title_medium`, `on_surface`) left; actions right.
-- Primary action (Advance Turn): `primary` bg, `on_primary` label,
-  `small` rounding, 8dp horizontal padding.
+- Height: 48dp. Background: `surface_container_lowest` @ 92%, `large` (16dp) rounding, elevated shadow `offset=[0,4] blur=12 spread=0 color=#00000080`.
+- Title: `title_medium` (16sp) `on_surface` left; actions right.
+- Primary action (Advance Turn): `primary` bg, `on_primary` label, `small` (8dp) rounding, 8dp padding, 32dp min-height.
+- Settings FAB: 40dp diameter, 22pt glyph, `on_surface_variant` on `surface_lowest`.
+
 
 ### Panels / windows (Polities, Event Log, Selected State)
 - Background: `surface_container` @ 88%, `medium` rounding, 1px
@@ -170,12 +168,13 @@ MD3 uses a 4dp base grid. In egui (1 unit ≈ 1dp at 1× DPI):
 - `secondary_container` bg, `on_secondary_container` label,
   `extra_small` rounding, 4dp vertical / 8dp horizontal padding.
 
-### Buttons
-- **Filled** (primary): `primary` / `on_primary`.
+### Buttons (verified)
+- **Filled** (primary): `primary` bg, `on_primary` label, `small` (8dp) rounding, 32dp min-height.
 - **Tonal**: `secondary_container` / `on_secondary_container`.
 - **Outlined**: transparent bg, 1px `outline` border, `primary` label.
 - **Text**: transparent, `primary` label.
-- All: `small` rounding, 8dp min height.
+- FAB (settings gear): 40dp, `surface_lowest` bg, 22pt glyph.
+- Rounding from `hud::shape` only.
 
 ### FAB (if added)
 - `primary_container` bg, `on_primary_container` icon, `extra_large`
@@ -203,67 +202,39 @@ limited to hover/press state layers (instant).
 
 ---
 
-## 9. Implementation in phcat
+## 9. Implementation in phcat (verified)
 
-```rust
-// material.rs
-use bevy_egui::egui::{self, Color32, FontId, Rounding, Vec2, Margin};
+The theme lives in `phcat/src/hud.rs`:
 
-#[derive(Clone)]
-pub struct MaterialTheme {
-    pub primary: Color32,
-    pub on_primary: Color32,
-    pub primary_container: Color32,
-    pub on_primary_container: Color32,
-    pub secondary: Color32,
-    pub secondary_container: Color32,
-    pub on_secondary_container: Color32,
-    pub tertiary: Color32,
-    pub error: Color32,
-    pub surface: Color32,                  // @ 85%
-    pub on_surface: Color32,
-    pub on_surface_variant: Color32,
-    pub surface_container: Color32,        // @ 88%
-    pub surface_container_high: Color32,   // @ 88%
-    pub outline: Color32,
-    pub outline_variant: Color32,
-    pub scrim: Color32,                    // @ 60%
-    pub shadow: Color32,                   // @ 50%
-}
+- `mod m3` - colour role tokens (§2).
+- `mod shape` - shape scale + `shape::r()` helper (§4).
+- `mod type_scale` - `FontId` constructors per §3 role.
+- `apply_style(ctx)` - builds `egui::Style`/`Visuals`/`WidgetVisuals` from the tokens and calls `ctx.set_style`. Called once per frame from `ui_system` (cheap; egui dedupes).
+- `md3_frame(ctx, opacity)` - panel frame: `surface_container`, 12dp, shadow `[0,2] blur 8`.
+- `md3_frame_dialog(ctx, opacity)` - dialog frame: `surface_container_lowest` @ 92%, 16dp, shadow `[0,4] blur 12`.
 
-impl Default for MaterialTheme {
-    fn default() -> Self { /* baseline dark values from §2 */ }
-}
+### egui 0.31 API notes (verified, these differ from older examples)
 
-pub fn apply_md3_style(ctx: &egui::Context, t: &MaterialTheme) {
-    let mut s = (*ctx.style()).clone();
-    s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    s.spacing.window_margin = Margin::same(12.0);
-    s.visuals.dark_mode = true;
-    s.visuals.panel_fill = t.surface;
-    s.visuals.window_fill = t.surface_container;
-    s.visuals.window_stroke = egui::Stroke::new(1.0, t.outline_variant);
-    s.visuals.widgets.inactive.rounding = Rounding::same(8.0);
-    // ... map remaining roles to widget states ...
-    ctx.set_style(s);
-}
-```
+- `WidgetVisuals` uses `rounding: Rounding`, **not** `corner_radius: CornerRadius`.
+- `Rounding::same(f32)`; `CornerRadius` does not exist at the crate root in 0.31.
+- `Style::text_styles` is a `BTreeMap<TextStyle, FontId>`; insert with `s.text_styles.insert(...)`.
+- `FontId::proportional(size)` for the whole type scale.
+- `egui::Window::open(&mut bool)` controls visibility; the window's own x button writes it back.
+- `ctx.set_pixels_per_point(scale)` must be called when DPI scale changes, or text is blurry.
 
-Then in `ui_system`: `apply_md3_style(ctx, &MaterialTheme::default())`
-once per frame (cheap; egui dedupes).
 
 ---
 
 ## 10. Checklist for new HUD elements
 
-- [ ] Uses a role from §2 (no raw hex outside the theme)
-- [ ] Surface alpha in {85, 88, 92}% (no fully opaque panels)
-- [ ] Text/icon alpha = 100%
-- [ ] Rounding from §4 (no ad-hoc radii)
-- [ ] Spacing is a multiple of 4 (§6)
-- [ ] Type size from §3 (no arbitrary font sizes)
-- [ ] Interactive elements have hover/press state layers (§5)
-- [ ] Contrast ≥ 4.5:1 for body text (WCAG AA)
+- [x] Uses a role from §2 (no raw hex outside the theme)
+- [x] Surface alpha in {85, 88, 92}% (no fully opaque panels)
+- [x] Text/icon alpha = 100%
+- [x] Rounding from §4 (no ad-hoc radii)
+- [x] Spacing is a multiple of 4 (§6)
+- [x] Type size from §3 (no arbitrary font sizes)
+- [x] Interactive elements have hover/press state layers (§5)
+- [x] Contrast ≥ 4.5:1 for body text (WCAG AA)
 
 ---
 

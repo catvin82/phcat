@@ -87,6 +87,14 @@ struct SaveLoadFlags {
     settings: bool,
 }
 
+/// Whether the Settings window is open.
+///
+/// egui owns this in practice (the window's × button writes it); it lives here
+/// so it survives the frame. `SaveLoadFlags.settings` is only the one-shot
+/// trigger that opens it.
+#[derive(Resource, Default)]
+struct SettingsOpen(bool);
+
 /// Camera pan/zoom state.
 #[derive(Resource)]
 struct CameraView {
@@ -131,6 +139,7 @@ fn main() {
         .insert_resource(SelectedRegion::default())
         .insert_resource(ConfigRes(config::Config::load()))
         .insert_resource(SaveLoadFlags::default())
+        .insert_resource(SettingsOpen::default())
         .insert_resource(CameraView::default())
         .insert_resource(states)
         .add_event::<AdvanceTurn>()
@@ -454,6 +463,7 @@ fn ui_system(
     mut advance_events: EventWriter<AdvanceTurn>,
     mut draft: ResMut<DraftRes>,
     queue: Res<QueueRes>,
+    mut settings_open: ResMut<SettingsOpen>,
 ) {
     let scale = config_res.0.appearance.ui_scale;
     // Panel opacity comes from config rather than a hardcoded 224, so the
@@ -475,7 +485,7 @@ fn ui_system(
     if is_debug() {
         hud::selected_region_panel(ctx, &state_res, &selected_region, opacity);
     }
-    hud::settings_window(ctx, &mut config_res.0, &mut flags);
+    hud::settings_window(ctx, &mut config_res.0, &mut flags, &mut settings_open.0);
 }
 /// Show or hide the region overlay to match the `show_regions` setting.
 ///
