@@ -4,8 +4,8 @@
 //! `main.rs` focused on app wiring. Each function takes the resources it
 //! needs and draws one window/panel.
 
-use bevy::prelude::EventWriter;
-use bevy_egui::egui::{self, Color32, FontId, Margin, Rounding, Stroke};
+use bevy::prelude::MessageWriter;
+use bevy_egui::egui::{self, Color32, FontId, Margin, CornerRadius, Stroke};
 
 use crate::config::Config;
 use crate::states::StateRes;
@@ -48,14 +48,14 @@ pub mod m3 {
 
 /// Material 3 shape scale (§4): extra_small 4, small 8, medium 12, large 16.
 pub mod shape {
-    use bevy_egui::egui::Rounding;
-    pub const EXTRA_SMALL: f32 = 4.0;
-    pub const SMALL: f32 = 8.0;
-    pub const MEDIUM: f32 = 12.0;
-    pub const LARGE: f32 = 16.0;
+    use bevy_egui::egui::CornerRadius;
+    pub const EXTRA_SMALL: u8 = 4;
+    pub const SMALL: u8 = 8;
+    pub const MEDIUM: u8 = 12;
+    pub const LARGE: u8 = 16;
 
-    pub fn r(radius: f32) -> Rounding {
-        Rounding::same(radius)
+    pub fn r(radius: u8) -> CornerRadius {
+        CornerRadius::same(radius)
     }
 }
 
@@ -84,11 +84,11 @@ pub mod type_scale {
 pub fn apply_style(ctx: &egui::Context) {
     use bevy_egui::egui::style::WidgetVisuals;
 
-    let mut s = (*ctx.style()).clone();
+    let mut s = (*ctx.global_style()).clone();
 
     // §6: 4dp grid.
     s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    s.spacing.window_margin = Margin::same(12.0);
+    s.spacing.window_margin = Margin::same(12);
     s.spacing.button_padding = egui::vec2(12.0, 6.0);
 
     // §3: text styles by role.
@@ -102,11 +102,11 @@ pub fn apply_style(ctx: &egui::Context) {
     s.visuals.panel_fill = m3::SURFACE;
     s.visuals.window_fill = m3::SURFACE_CONTAINER;
     s.visuals.window_stroke = Stroke::new(1.0f32, m3::OUTLINE_VARIANT);
-    s.visuals.window_rounding = shape::r(shape::MEDIUM);
+    s.visuals.window_corner_radius = shape::r(shape::MEDIUM);
     s.visuals.popup_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 2.0),
-        blur: 8.0,
-        spread: 0.0,
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
         color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
     };
     s.visuals.striped = false;
@@ -120,11 +120,11 @@ pub fn apply_style(ctx: &egui::Context) {
     // §5: the five widget states, each derived from the role tokens.
     // `expansion` is the state layer; M3 expresses hover/press as an overlay
     // rather than a different colour, which is what `expansion` approximates.
-    let mk = |bg: Color32, stroke: Color32, radius: f32, expansion: f32| WidgetVisuals {
+    let mk = |bg: Color32, stroke: Color32, radius: u8, expansion: f32| WidgetVisuals {
         bg_fill: bg,
         weak_bg_fill: bg,
         bg_stroke: Stroke::new(1.0f32, stroke),
-        rounding: Rounding::same(radius),
+        corner_radius: CornerRadius::same(radius),
         fg_stroke: Stroke::new(1.0f32, m3::ON_SURFACE),
         expansion,
     };
@@ -135,7 +135,7 @@ pub fn apply_style(ctx: &egui::Context) {
     s.visuals.widgets.active = mk(m3::PRIMARY_CONTAINER, m3::PRIMARY, shape::SMALL, 2.0);
     s.visuals.widgets.open = mk(m3::SURFACE_CONTAINER_HIGH, m3::OUTLINE, shape::SMALL, 0.0);
 
-    ctx.set_style(s);
+    ctx.set_global_style(s);
 }
 
 /// A window frame with MD3 surface + border + shadow.
@@ -147,7 +147,7 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
     // §2 transparency policy: surface containers carry alpha, text/borders
     // never do. Default to 88% when a caller has no opinion.
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-    egui::Frame::window(&ctx.style())
+    egui::Frame::window(&ctx.global_style())
         .fill(Color32::from_rgba_premultiplied(
             m3::SURFACE_CONTAINER.r(),
             m3::SURFACE_CONTAINER.g(),
@@ -155,14 +155,14 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
             alpha,
         ))
         .stroke(Stroke::new(1.0f32, m3::OUTLINE_VARIANT))
-        .rounding(shape::r(shape::MEDIUM))
+        .corner_radius(shape::r(shape::MEDIUM))
         .shadow(egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 2.0),
-            blur: 8.0,
-            spread: 0.0,
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
             color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
         })
-        .inner_margin(Margin::symmetric(16.0, 10.0))
+        .inner_margin(Margin::symmetric(16, 10))
 }
 
 /// A dialog-grade frame: `surface_container_lowest` at 92%, `large` (16dp)
@@ -170,7 +170,7 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
 /// ordinary panels in the elevation hierarchy (§5).
 fn md3_frame_dialog(ctx: &egui::Context, opacity: f32) -> egui::Frame {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-    egui::Frame::window(&ctx.style())
+    egui::Frame::window(&ctx.global_style())
         .fill(Color32::from_rgba_premultiplied(
             m3::SURFACE_LOWEST.r(),
             m3::SURFACE_LOWEST.g(),
@@ -178,14 +178,14 @@ fn md3_frame_dialog(ctx: &egui::Context, opacity: f32) -> egui::Frame {
             alpha,
         ))
         .stroke(Stroke::new(1.0f32, m3::OUTLINE_VARIANT))
-        .rounding(shape::r(shape::LARGE))
+        .corner_radius(shape::r(shape::LARGE))
         .shadow(egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 4.0),
-            blur: 12.0,
-            spread: 0.0,
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
             color: Color32::from_rgba_premultiplied(0, 0, 0, 128),
         })
-        .inner_margin(Margin::symmetric(16.0, 10.0))
+        .inner_margin(Margin::symmetric(16, 10))
 }
 
 /// Top bar: floating window with title, date, round, and actions.
@@ -193,7 +193,7 @@ pub fn top_bar(
     ctx: &egui::Context,
     world: &crate::WorldState,
     flags: &mut SaveLoadFlags,
-    advance_events: &mut EventWriter<AdvanceTurn>,
+    advance_events: &mut MessageWriter<AdvanceTurn>,
     opacity: f32,
 ) {
     egui::Window::new("PHCAT")
@@ -231,7 +231,7 @@ pub fn top_bar(
                     if ui.add(egui::Button::new(
                         egui::RichText::new("Advance Turn").color(m3::ON_PRIMARY),
                     ).fill(m3::PRIMARY).min_size(egui::vec2(0.0, btn_h))).clicked() {
-                        advance_events.send(AdvanceTurn);
+                        advance_events.write(AdvanceTurn);
                     }
                     // The gear was an 18pt glyph in a 32dp box, which is a
                     // fiddly click target. §7 FAB sizing (40dp) with a 22pt
@@ -702,10 +702,10 @@ pub fn action_panel(
                 ui.add_space(6.0);
                 // Tonal banner (§7): error_container behind the queue count, so
                 // pending actions read as "not yet committed".
-                egui::Frame::none()
+                egui::Frame::NONE
                     .fill(m3::ERROR_CONTAINER)
-                    .rounding(shape::r(shape::EXTRA_SMALL))
-                    .inner_margin(Margin::symmetric(8.0, 4.0))
+                    .corner_radius(shape::r(shape::EXTRA_SMALL))
+                    .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.label(
                             egui::RichText::new(format!(

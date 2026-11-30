@@ -7,8 +7,8 @@
 //! 2. Internal state borders — extracted from the per-pixel state map via
 //!    marching squares, so state boundaries are also vector-crisp.
 
-use bevy::render::mesh::{Mesh, PrimitiveTopology};
-use bevy::render::render_asset::RenderAssetUsages;
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Mesh, PrimitiveTopology};
 
 use crate::states::StateRes;
 use crate::worldmap::{land_data, TEX_H, TEX_W};

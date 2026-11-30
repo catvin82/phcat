@@ -36,14 +36,14 @@ fn build_land_image() -> Image {
         bevy::render::render_resource::TextureDimension::D2,
         vec![0u8; (TEX_W * TEX_H * 4) as usize],
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::default(),
     );
 
     let land_color = [46u8, 62, 84, 255];
     let ocean = [12u8, 22, 38, 255];
 
     // Fill ocean.
-    let data = &mut img.data;
+    let data = img.data.as_mut().unwrap();
     for px in data.chunks_exact_mut(4) {
         px.copy_from_slice(&ocean);
     }
@@ -62,17 +62,18 @@ fn build_land_image() -> Image {
                 (x, y)
             })
             .collect();
-        scanline_fill(&mut img.data, &pts, land_color);
+        scanline_fill(img.data.as_mut().unwrap(), &pts, land_color);
     }
 
     // Draw graticule (lat/lon grid lines every 30 degrees).
     let grid_color = [30u8, 44, 62, 255];
+    let data = img.data.as_mut().unwrap();
     for lon in (-180..=179).step_by(30) {
         let x = ((lon + 180) as f32 / 360.0 * TEX_W as f32) as usize;
         let x = x.min(TEX_W as usize - 1);
         for y in 0..TEX_H as usize {
             let off = (y * TEX_W as usize + x) * 4;
-            img.data[off..off + 4].copy_from_slice(&grid_color);
+            data[off..off + 4].copy_from_slice(&grid_color);
         }
     }
     for lat in (-90..=89).step_by(30) {
@@ -80,7 +81,7 @@ fn build_land_image() -> Image {
         let y = y.min(TEX_H as usize - 1);
         for x in 0..TEX_W as usize {
             let off = (y * TEX_W as usize + x) * 4;
-            img.data[off..off + 4].copy_from_slice(&grid_color);
+            data[off..off + 4].copy_from_slice(&grid_color);
         }
     }
 
@@ -139,7 +140,7 @@ mod tests {
     #[test]
     fn land_image_is_fully_opaque() {
         let img = land_image();
-        let data = &img.data;
+        let data = img.data.as_ref().unwrap();
         // Every pixel must have alpha 255.
         for px in data.chunks_exact(4) {
             assert_eq!(px[3], 255);
@@ -149,7 +150,7 @@ mod tests {
     #[test]
     fn land_image_has_ocean_and_land_pixels() {
         let img = land_image();
-        let data = &img.data;
+        let data = img.data.as_ref().unwrap();
         let mut ocean = 0;
         let mut land = 0;
         for px in data.chunks_exact(4) {
