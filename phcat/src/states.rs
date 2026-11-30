@@ -181,6 +181,7 @@ fn load_country_polys() -> Vec<CountryPoly> {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct PlaceRec {
     adm0: String,
     adm1: String,
@@ -248,6 +249,7 @@ fn point_in_ring(lon: f32, lat: f32, ring: &[(f32, f32)]) -> bool {
     inside
 }
 
+#[allow(dead_code)]
 pub fn build_states() -> States {
     build_states_impl(false)
 }

@@ -37,6 +37,7 @@ mod states;
 mod overlay;
 mod vector_borders;
 mod config;
+mod hud;
 
 /// Resource wrapping the world state.
 #[derive(Resource)]
@@ -87,8 +88,6 @@ impl Default for CameraView {
     fn default() -> Self {
         Self {
             center: Vec2::ZERO,
-            // 1 world unit = 1 pixel at zoom 1.0. The 4096px texture
-            // spans 4096px; we scale the camera to fit ~1200px viewport.
             scale: 0.3,
         }
     }
@@ -136,62 +135,44 @@ fn setup_world(
 ) {
     debug_log!("setup_world: building land image...");
     let img = worldmap::land_image().clone();
-    debug_log!(
-        "setup_world: image {}x{}, {} bytes",
-        img.width(),
-        img.height(),
-        img.data.len()
-    );
     let handle = images.add(img);
-    debug_log!("setup_world: image handle added, images.len()={}", images.len());
 
     // Overlay image (country/state tint + borders).
     let overlay_img = overlay::overlay_image(&state_res).clone();
     let overlay_handle = images.add(overlay_img);
 
-    // Camera: centered on (0,0).
     commands.spawn(Camera2d);
 
-    // Sprite at world origin. custom_size = texture size (1:1 world units).
-    // Pan/zoom is done by moving/scaling the camera, not the sprite.
+    // Land sprite at z=0.
     commands.spawn((
         Sprite {
             image: handle,
-            custom_size: Some(Vec2::new(
-                worldmap::TEX_W as f32,
-                worldmap::TEX_H as f32,
-            )),
+            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
             color: Color::WHITE,
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 
-    // Overlay sprite above land (z=1.0).
+    // Raster overlay sprite at z=1.0.
     commands.spawn((
         Sprite {
             image: overlay_handle,
-            custom_size: Some(Vec2::new(
-                worldmap::TEX_W as f32,
-                worldmap::TEX_H as f32,
-            )),
+            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
             color: Color::WHITE,
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 1.0),
     ));
 
-    // Debug-only region overlay sprite (z=2.0, above state overlay).
+    // Debug-only region overlay sprite at z=2.0.
     if is_debug() {
         let region_img = overlay::region_overlay_image(&state_res).clone();
         let region_handle = images.add(region_img);
         commands.spawn((
             Sprite {
                 image: region_handle,
-                custom_size: Some(Vec2::new(
-                    worldmap::TEX_W as f32,
-                    worldmap::TEX_H as f32,
-                )),
+                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
                 color: Color::WHITE,
                 ..Default::default()
             },
@@ -199,8 +180,7 @@ fn setup_world(
         ));
     }
 
-    // Vector fill mesh (crisp state colors at any zoom). Rendered above the
-    // raster overlay (z=1.5) so zoomed-in fills are vector geometry.
+    // Vector fill mesh at z=1.5 (crisp state colors when zoomed).
     {
         let mesh = vector_borders::build_fill_mesh(&state_res);
         let handle = meshes.add(mesh);
@@ -212,8 +192,7 @@ fn setup_world(
         ));
     }
 
-    // Vector border mesh (crisp at any zoom). Rendered above the raster
-    // overlay so borders stay sharp when zoomed in.
+    // Vector border mesh at z=3.0 (crisp borders at any zoom).
     {
         let mesh = vector_borders::build_border_mesh(&state_res);
         let handle = meshes.add(mesh);
@@ -239,17 +218,14 @@ fn camera_pan_zoom_system(
         Ok(t) => t,
         Err(_) => return,
     };
-
     let mut center = view.center;
     let mut scale = view.scale;
 
-    // Zoom via scroll.
     for ev in scroll_ev.read() {
         let factor = (ev.y * 0.025).exp();
         scale = (scale / factor).clamp(0.01, 5.0);
     }
 
-    // Keyboard pan, speed proportional to scale.
     let pan_speed = 60.0 * scale;
     if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
         center.x -= pan_speed;
@@ -266,15 +242,11 @@ fn camera_pan_zoom_system(
 
     view.center = center;
     view.scale = scale;
-
-    // Move camera; scale = world units per pixel.
-    // At scale 0.3, 1 world unit = 0.3px, so 4096 units = 1229px.
     cam.translation = Vec3::new(center.x, center.y, 1.0);
     cam.scale = Vec3::new(scale, scale, 1.0);
 }
 
-/// Drag-to-pan: while either mouse button is held, mouse motion pans the
-/// camera. Left button also selects on click (short press without drag).
+/// Drag-to-pan while either mouse button is held.
 fn drag_pan_system(
     mut motion_ev: EventReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -294,8 +266,7 @@ fn drag_pan_system(
     view.center = center;
 }
 
-/// Click-to-select: a left click picks the state (and region, in debug)
-/// under the cursor via the per-pixel maps. Clicking ocean clears selection.
+/// Click-to-select: left click picks the state (and region, in debug).
 fn click_select_system(
     mut selected: ResMut<SelectedState>,
     mut selected_region: ResMut<SelectedRegion>,
@@ -317,32 +288,23 @@ fn click_select_system(
     };
     let vp_w = win.width();
     let vp_h = win.height();
-    // Screen -> world.
     let wx = (cursor.x - vp_w * 0.5) * view.scale + view.center.x;
     let wy = -(cursor.y - vp_h * 0.5) * view.scale + view.center.y;
-    // World -> texture pixel.
     let tex_x = ((wx / (worldmap::TEX_W as f32 / 360.0) + 180.0) / 360.0
         * worldmap::TEX_W as f32) as u32;
     let tex_y = ((90.0 - wy / (worldmap::TEX_H as f32 / 180.0)) / 180.0
         * worldmap::TEX_H as f32) as u32;
     selected.0 = overlay::pick_state(&state_res, tex_x, tex_y);
     if is_debug() {
-        // Derive the region from the selected state (not the cursor), so the
-        // panel always shows the region that actually contains the state.
         selected_region.0 = selected.0.as_ref().and_then(|sid| {
-            state_res.0.states.get(sid).and_then(|_st| {
-                state_res.0.regions.values()
-                    .find(|r| r.state_ids.iter().any(|s| s == sid))
-                    .map(|r| r.id.clone())
-            })
+            state_res.0.regions.values()
+                .find(|r| r.state_ids.iter().any(|s| s == sid))
+                .map(|r| r.id.clone())
         });
     }
-
-    debug_log!("setup_world: camera + sprites spawned");
 }
 
-/// Debug overlay: shows camera/sprite state and image stats in a corner.
-/// Only runs when `--debug` is passed.
+/// Debug overlay (only with --debug).
 fn debug_overlay_system(
     mut contexts: EguiContexts,
     camera_q: Query<&Transform, With<Camera2d>>,
@@ -369,18 +331,7 @@ fn debug_overlay_system(
             if let Some(s) = spr {
                 ui.label(format!("sprite.custom_size: {:?}", s.custom_size));
                 if let Some(img) = images.get(&s.image) {
-                    ui.label(format!(
-                        "image: {}x{}",
-                        img.width(),
-                        img.height()
-                    ));
-                    let data = &img.data;
-                    let non_zero = data.iter().filter(|&&b| b != 0).count();
-                    ui.label(format!(
-                        "image bytes: {} (non-zero: {})",
-                        data.len(),
-                        non_zero
-                    ));
+                    ui.label(format!("image: {}x{}", img.width(), img.height()));
                 } else {
                     ui.label("image: NOT FOUND in Assets");
                 }
@@ -389,7 +340,7 @@ fn debug_overlay_system(
         });
 }
 
-/// A small starting scenario so the polity list is not empty on first launch.
+/// A small starting scenario.
 fn demo_world() -> WorldState {
     let mut w = WorldState::new(0);
     w.date = "Spring 2020".to_string();
@@ -399,66 +350,19 @@ fn demo_world() -> WorldState {
     let dutch = PolityId("polity_dutch".into());
 
     w.polities = vec![
-        Polity {
-            id: france.clone(),
-            name: "France".into(),
-            color: [0.29, 0.47, 0.80],
-            treasury: 480_000.0,
-            tax_rate: 0.22,
-            military_strength: 7.5,
-        },
-        Polity {
-            id: england.clone(),
-            name: "England".into(),
-            color: [0.80, 0.29, 0.33],
-            treasury: 310_000.0,
-            tax_rate: 0.25,
-            military_strength: 5.0,
-        },
-        Polity {
-            id: dutch.clone(),
-            name: "Dutch Republic".into(),
-            color: [0.95, 0.65, 0.20],
-            treasury: 265_000.0,
-            tax_rate: 0.18,
-            military_strength: 2.5,
-        },
+        Polity { id: france.clone(), name: "France".into(), color: [0.29, 0.47, 0.80], treasury: 480_000.0, tax_rate: 0.22, military_strength: 7.5 },
+        Polity { id: england.clone(), name: "England".into(), color: [0.80, 0.29, 0.33], treasury: 310_000.0, tax_rate: 0.25, military_strength: 5.0 },
+        Polity { id: dutch.clone(), name: "Dutch Republic".into(), color: [0.95, 0.65, 0.20], treasury: 265_000.0, tax_rate: 0.18, military_strength: 2.5 },
     ];
-
     w.relations = vec![
-        Relation {
-            a: france.clone(),
-            b: england.clone(),
-            score: -45,
-        },
-        Relation {
-            a: france.clone(),
-            b: dutch.clone(),
-            score: -20,
-        },
-        Relation {
-            a: england.clone(),
-            b: dutch.clone(),
-            score: 35,
-        },
+        Relation { a: france.clone(), b: england.clone(), score: -45 },
+        Relation { a: france.clone(), b: dutch.clone(), score: -20 },
+        Relation { a: england.clone(), b: dutch.clone(), score: 35 },
     ];
-
     w
 }
 
-fn main_ui_style(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.window_margin = egui::Margin::same(12.0);
-    style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = egui::Color32::from_rgb(18, 22, 30);
-    style.visuals.window_fill = egui::Color32::from_rgb(18, 22, 30);
-    style.visuals.extreme_bg_color = egui::Color32::from_rgb(30, 36, 48);
-    style.visuals.selection.bg_fill = egui::Color32::from_rgb(70, 110, 180);
-    ctx.set_style(style);
-}
-
-/// System that draws the UI overlay and handles button clicks.
+/// Thin dispatcher: applies style + scale, then calls each HUD element.
 fn ui_system(
     world_res: Res<WorldRes>,
     state_res: Res<states::StateRes>,
@@ -470,241 +374,24 @@ fn ui_system(
     mut flags: ResMut<SaveLoadFlags>,
     mut advance_events: EventWriter<AdvanceTurn>,
 ) {
-    // Apply UI scale from config (only when changed).
     let scale = config_res.0.appearance.ui_scale;
-    if (contexts.ctx_mut().pixels_per_point() - scale).abs() > 0.001 {
-        contexts.ctx_mut().set_pixels_per_point(scale);
-    }
-    main_ui_style(contexts.ctx_mut());
-    let world = &world_res.0;
     let ctx = contexts.ctx_mut();
+    if (ctx.pixels_per_point() - scale).abs() > 0.001 {
+        ctx.set_pixels_per_point(scale);
+    }
+    hud::apply_style(ctx);
 
-    egui::Window::new("PHCAT")
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
-        .resizable(false)
-        .collapsible(false)
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(egui::Color32::from_rgba_premultiplied(33, 31, 38, 224))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(73, 69, 79, 255)))
-                .rounding(egui::Rounding::same(12.0))
-                .shadow(egui::epaint::Shadow {
-                    offset: egui::vec2(0.0, 2.0),
-                    blur: 8.0,
-                    spread: 0.0,
-                    color: egui::Color32::from_rgba_premultiplied(0, 0, 0, 128),
-                })
-                .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(
-                    egui::RichText::new("PHCAT").font(egui::FontId::proportional(18.0)).color(egui::Color32::from_rgb(230, 224, 233)),
-                ));
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(&world.date).color(egui::Color32::from_rgb(202, 196, 208)));
-                ui.label(egui::RichText::new(format!("Round {}", world.round)).color(egui::Color32::from_rgb(202, 196, 208)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(
-                        egui::RichText::new("Load").color(egui::Color32::from_rgb(208, 188, 255)),
-                    ).frame(false)).clicked() {
-                        flags.load = true;
-                    }
-                    if ui.add(egui::Button::new(
-                        egui::RichText::new("Save").color(egui::Color32::from_rgb(208, 188, 255)),
-                    ).frame(false)).clicked() {
-                        flags.save = true;
-                    }
-                    if ui.add(egui::Button::new(
-                        egui::RichText::new("Advance Turn").color(egui::Color32::from_rgb(56, 30, 114)),
-                    ).fill(egui::Color32::from_rgb(208, 188, 255))).clicked() {
-                        advance_events.send(AdvanceTurn);
-                    }
-                    if ui.add(egui::Button::new(
-                        egui::RichText::new("⚙").color(egui::Color32::from_rgb(202, 196, 208)),
-                    ).frame(false)).clicked() {
-                        flags.settings = true;
-                    }
-                });
-            });
-        });
-
-    egui::Window::new("Polities")
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
-        .resizable(true)
-        .min_width(180.0)
-        .show(ctx, |ui| {
-            for polity in &world.polities {
-                let swatch = egui::Color32::from_rgb(
-                    (polity.color[0] * 255.0) as u8,
-                    (polity.color[1] * 255.0) as u8,
-                    (polity.color[2] * 255.0) as u8,
-                );
-                ui.horizontal(|ui| {
-                    ui.colored_label(swatch, "■");
-                    ui.strong(&polity.name);
-                });
-                ui.label(format!("  treasury {:.0}", polity.treasury));
-                ui.label(format!("  military {:.1}", polity.military_strength));
-                ui.add_space(4.0);
-            }
-        });
-
-    // Selected State panel (bottom-left).
-    egui::Window::new("Selected State")
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
-        .resizable(true)
-        .min_width(180.0)
-        .show(ctx, |ui| {
-            if let Some(sid) = &selected_state.0 {
-                if let Some(state) = state_res.0.states.get(sid) {
-                    ui.strong(&state.display);
-                    ui.label(format!("ID: {}", state.id));
-                    if !state.iso_a2.is_empty() {
-                        ui.label(format!("ISO: {} / {}", state.iso_a2, state.iso_a3));
-                    }
-                    ui.label(format!("Border rings: {}", state.land_ring_indices.len()));
-                    if let Some(country) = state_res.0.countries.get(&state.country_id) {
-                        ui.label(format!("Country: {}", country.display));
-                    }
-                    let [r, g, b] = state.color;
-                    ui.colored_label(
-                        egui::Color32::from_rgb(
-                            (r * 255.0) as u8,
-                            (g * 255.0) as u8,
-                            (b * 255.0) as u8,
-                        ),
-                        "■ State color",
-                    );
-                } else {
-                    ui.weak("(state data missing)");
-                }
-            } else {
-                ui.weak("(click a state to select)");
-            }
-        });
-
-    // Debug-only Selected Region panel.
+    hud::top_bar(ctx, &world_res.0, &mut flags, &mut advance_events);
+    hud::polities_panel(ctx, &world_res);
+    hud::event_log_panel(ctx, &world_res, &mut selected);
+    hud::selected_state_panel(ctx, &state_res, &selected_state);
     if is_debug() {
-        egui::Window::new("Selected Region (debug)")
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -220.0))
-            .resizable(true)
-            .min_width(180.0)
-            .show(ctx, |ui| {
-                if let Some(rid) = &selected_region.0 {
-                    if let Some(region) = state_res.0.regions.get(rid) {
-                        ui.strong(&region.display);
-                        ui.label(format!("ID: {}", region.id));
-                        ui.label(format!("Population: {}", region.population));
-                        ui.label(format!("States: {}", region.state_ids.len()));
-                        if let Some(country) = state_res.0.countries.get(&region.country_id) {
-                            ui.label(format!("Country: {}", country.display));
-                        }
-                        let [r, g, b] = region.color;
-                        ui.colored_label(
-                            egui::Color32::from_rgb(
-                                (r * 255.0) as u8,
-                                (g * 255.0) as u8,
-                                (b * 255.0) as u8,
-                            ),
-                            "■ Region color",
-                        );
-                        ui.label("Member states:");
-                        for sid in &region.state_ids {
-                            if let Some(st) = state_res.0.states.get(sid) {
-                                ui.label(format!("  {}", st.display));
-                            }
-                        }
-                    } else {
-                        ui.weak("(region data missing)");
-                    }
-                } else {
-                    ui.weak("(click to select region)");
-                }
-            });
+        hud::selected_region_panel(ctx, &state_res, &selected_region);
     }
-
-    egui::Window::new("Event Log")
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
-        .resizable(true)
-        .default_width(360.0)
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    if world.events.is_empty() {
-                        ui.weak("No turns taken yet. Press Advance Turn.");
-                    }
-                    for (index, event) in world.events.iter().enumerate() {
-                        let is_selected = selected.0 == Some(index);
-                        let label = format!("Round {} — {}", event.round, event.narrative);
-                        let btn = ui.add(
-                            egui::Button::new(label).fill(if is_selected {
-                                egui::Color32::from_rgb(50, 70, 110)
-                            } else {
-                                egui::Color32::from_rgb(30, 36, 48)
-                            }),
-                        );
-                        if btn.clicked() {
-                            selected.0 = Some(index);
-                        }
-                    }
-                });
-
-            if let Some(index) = selected.0 {
-                if let Some(event) = world.events.get(index) {
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.heading(format!("Detail — round {}", event.round));
-                    egui::ScrollArea::vertical()
-                        .max_height(200.0)
-                        .show(ui, |ui| {
-                            for result in &event.results {
-                                render_result_detail(ui, result);
-                            }
-                        });
-                }
-            }
-        });
-
-    // Settings window (toggled by the gear button).
-    if flags.settings {
-        flags.settings = false;
-        egui::Window::new("Settings")
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .resizable(false)
-            .frame(
-                egui::Frame::window(&ctx.style())
-                    .fill(egui::Color32::from_rgba_premultiplied(15, 13, 19, 235))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(73, 69, 79)))
-                    .rounding(egui::Rounding::same(16.0))
-                    .inner_margin(egui::Margin::same(20.0)),
-            )
-            .show(ctx, |ui| {
-                ui.add(egui::Label::new(
-                    egui::RichText::new("Appearance").font(egui::FontId::proportional(18.0)).color(egui::Color32::from_rgb(230, 224, 233)),
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label("UI Scale");
-                    ui.add(egui::DragValue::new(&mut config_res.0.appearance.ui_scale).speed(0.05).clamp_range(0.5..=3.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Panel Transparency");
-                    ui.add(egui::DragValue::new(&mut config_res.0.appearance.panel_alpha).speed(0.01).clamp_range(0.0..=0.9));
-                });
-                ui.checkbox(&mut config_res.0.appearance.show_regions, "Show region overlay (debug)");
-                ui.add_space(8.0);
-                if ui.button("Save Config").clicked() {
-                    config_res.0.save();
-                }
-            });
-    }
+    hud::settings_window(ctx, &mut config_res.0, &mut flags);
 }
 
-/// System that handles Save/Load button flags by calling the engine's
-/// save_world/load_world against phcat_save.json.
+/// Handles Save/Load button flags.
 fn save_load_system(
     mut world_res: ResMut<WorldRes>,
     mut flags: ResMut<SaveLoadFlags>,
@@ -727,10 +414,6 @@ fn save_load_system(
     }
 }
 
-/// Pure rendering helper for a detail panel: renders each ToolResult's
-/// description, outcome, narrative_hint, and every error field.
-///
-/// Failed calls render every `field: error` pair so the panel is never blank.
 pub fn render_event_details(results: &[ToolResult]) -> String {
     let mut out = String::new();
     for result in results {
@@ -754,7 +437,6 @@ pub fn render_event_details(results: &[ToolResult]) -> String {
     out
 }
 
-/// Draw one ToolResult's detail inside an egui ui. Errors render in red.
 fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
     ui.label(&result.description);
     match &result.outcome {
@@ -771,12 +453,7 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
     ui.separator();
 }
 
-/// Draw state/country labels when zoomed in (view.scale >= 2.0).
-///
-/// World→screen transform: the land sprite is centered at origin with size
-/// TEX_W×TEX_H world units. Texture pixel (px,py) maps to world
-/// (px - TEX_W/2, TEX_H/2 - py). A world point w appears on screen at
-/// ((w - center)/scale) + viewport_center, with y negated (screen y is down).
+/// Draw labels when zoomed in (view.scale >= 2.0).
 fn label_system(
     mut contexts: EguiContexts,
     state_res: Res<states::StateRes>,
@@ -792,11 +469,7 @@ fn label_system(
     let cx = view.center.x;
     let cy = view.center.y;
     let scale = view.scale;
-
     let painter = ctx.layer_painter(egui::LayerId::background());
-
-    // Draw country labels (larger) and state labels (smaller).
-    // Only draw states whose seed is on-screen.
     let text_color = egui::Color32::from_rgba_premultiplied(230, 230, 210, 220);
 
     for country in state_res.0.countries.values() {
@@ -804,56 +477,31 @@ fn label_system(
         if w.x < -50.0 || w.x > vp_w + 50.0 || w.y < -20.0 || w.y > vp_h + 20.0 {
             continue;
         }
-        painter.text(
-            w,
-            egui::Align2::CENTER_CENTER,
-            &country.display,
-            egui::FontId::proportional(15.0),
-            text_color,
-        );
+        painter.text(w, egui::Align2::CENTER_CENTER, &country.display, egui::FontId::proportional(15.0), text_color);
     }
-
     for state in state_res.0.states.values() {
         let w = world_to_screen(state.centroid_lon, state.centroid_lat, cx, cy, scale, vp_w, vp_h);
         if w.x < -30.0 || w.x > vp_w + 30.0 || w.y < -15.0 || w.y > vp_h + 15.0 {
             continue;
         }
-        // Skip if state name equals country name (avoid clutter).
         if let Some(c) = state_res.0.countries.get(&state.country_id) {
             if state.display == c.display {
                 continue;
             }
         }
-        painter.text(
-            w,
-            egui::Align2::CENTER_CENTER,
-            &state.display,
-            egui::FontId::proportional(11.0),
-            egui::Color32::from_rgba_premultiplied(200, 200, 180, 180),
-        );
+        painter.text(w, egui::Align2::CENTER_CENTER, &state.display, egui::FontId::proportional(11.0), egui::Color32::from_rgba_premultiplied(200, 200, 180, 180));
     }
 }
 
-/// Project (lon, lat) to screen coordinates given camera state.
-fn world_to_screen(
-    lon: f32,
-    lat: f32,
-    cx: f32,
-    cy: f32,
-    scale: f32,
-    vp_w: f32,
-    vp_h: f32,
-) -> egui::Pos2 {
-    // World position of (lon,lat): sprite centered at origin, size TEX_W×TEX_H.
+fn world_to_screen(lon: f32, lat: f32, cx: f32, cy: f32, scale: f32, vp_w: f32, vp_h: f32) -> egui::Pos2 {
     let wx = lon * (worldmap::TEX_W as f32 / 360.0);
     let wy = lat * (worldmap::TEX_H as f32 / 180.0);
-    // Camera: screen = (world - center)/scale + viewport_center, y negated.
     let sx = (wx - cx) / scale + vp_w * 0.5;
     let sy = -(wy - cy) / scale + vp_h * 0.5;
     egui::Pos2::new(sx, sy)
 }
 
-/// System that advances the turn when the button is pressed.
+/// Advances the turn when the button is pressed.
 fn advance_turn_system(
     mut world_res: ResMut<WorldRes>,
     ai_res: Res<AiRes>,
@@ -861,7 +509,6 @@ fn advance_turn_system(
 ) {
     for _ in advance_events.read() {
         let _event: GameEvent = run_turn(&mut world_res.0, &*ai_res.0);
-        // run_turn appends the event to world.events and increments world.round.
     }
 }
 
@@ -893,23 +540,12 @@ mod tests {
             description: "attacker strikes".into(),
             outcome: Outcome::Error(ValidationError {
                 valid: false,
-                errors: vec![FieldError {
-                    field: "attacker".into(),
-                    error: "x".into(),
-                }],
+                errors: vec![FieldError { field: "attacker".into(), error: "x".into() }],
             }),
             narrative_hint: "The banners never moved.".into(),
         };
-
         let rendered = render_event_details(&[result]);
-
-        assert!(
-            rendered.contains("attacker: x"),
-            "expected field: error pair, got {rendered:?}"
-        );
-        assert!(
-            rendered.contains("The banners never moved."),
-            "narrative hint missing: {rendered:?}"
-        );
+        assert!(rendered.contains("attacker: x"), "got {rendered:?}");
+        assert!(rendered.contains("The banners never moved."), "got {rendered:?}");
     }
 }

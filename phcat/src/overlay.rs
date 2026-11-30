@@ -218,6 +218,7 @@ pub fn pick_state(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
 }
 
 /// Pick the region id at a texture pixel coordinate, if any.
+#[allow(dead_code)]
 pub fn pick_region(states: &StateRes, tex_x: u32, tex_y: u32) -> Option<String> {
     let s = &states.0;
     let mx = (tex_x as usize) * s.rmap_w / TEX_W as usize;
