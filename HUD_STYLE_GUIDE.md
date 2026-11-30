@@ -1,7 +1,7 @@
 # Phcat HUD Style Guide — Material 3 (Bevy + egui)
 
 > A practical, token-based style guide for the phcat HUD, implementing
-> [Material Design 3](https://m3.material.io/) in Bevy 0.15 + `bevy_egui` 0.31.
+> [Material Design 3](https://m3.material.io/) in Bevy 0.20 + `bevy_egui` 0.43 (egui 0.36).
 > The goal: MD3 look and feel with a touch of transparency so the map shows
 > through panels.
 
@@ -11,11 +11,11 @@
 
 | Crate | Targets | Verdict for phcat |
 |---|---|---|
-| [`egui-material3`](https://crates.io/crates/egui_material3) | egui 0.31 ✓ | Viable, but pre-1.0 and opinionated; we want transparency control |
-| [`egui_mineral_material`](https://crates.io/crates/egui_mineral_material) | egui 0.37 ✗ | Wrong egui version |
-| [`bevy_material_ui`](https://docs.rs/bevy_material_ui) | Bevy 0.17 ✗ | Wrong Bevy version (we're on 0.15) |
+| [`egui-material3`](https://crates.io/crates/egui_material3) | egui 0.26 ✗ | Pre-1.0, GPL-3.0, wrong egui version |
+| [`egui_mineral_material`](https://crates.io/crates/egui_mineral_material) | egui 0.37 ✗ | Wrong egui version (project is on 0.36) |
+| [`bevy_material_ui`](https://docs.rs/bevy_material_ui) | Bevy 0.17 ✗ | Wrong Bevy version (project is on 0.20) |
 
-**Decision (verified 2026-11-29):** Both M3 crates were evaluated and rejected. `material-egui` targets egui 0.26 (project is on 0.31) and is GPL-3.0; `egui_mineral_material` requires egui 0.37. Neither can be used, so M3 is implemented directly in `phcat/src/hud.rs` via `apply_style`, `md3_frame` (panels) and `md3_frame_dialog` (top bar, settings). Tokens are the MD3 baseline dark scheme (seed `#6750A4`).
+**Decision (verified 2026-11-29, re-verified 2026-11-30):** Both M3 crates were evaluated and rejected. `material-egui` targets egui 0.26 (project is on 0.36) and is GPL-3.0; `egui_mineral_material` requires egui 0.37. Neither can be used, so M3 is implemented directly in `phcat/src/hud.rs` via `apply_style`, `md3_frame` (panels) and `md3_frame_dialog` (top bar, settings). Tokens are the MD3 baseline dark scheme (seed `#6750A4`).
 
 
 ---
@@ -104,9 +104,9 @@ MD3 shape scale:
 | `large` | 16 | Dialogs, sheets |
 | `extra_large` | 28 | FAB |
 
-In egui: `style.visuals.widgets.inactive.rounding = Rounding::same(8.0)`.
+In egui: `style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8)`.
 
-**phcat (verified):** windows/panels = `medium` (12dp), buttons = `small` (8dp), dialogs = `large` (16dp), chips/banners = `extra_small` (4dp). Implemented in `hud::shape` and applied in `apply_style`, `md3_frame`, `md3_frame_dialog`. egui 0.31 names this field `rounding` (not `corner_radius`) and the type `Rounding` (not `CornerRadius`).
+**phcat (verified):** windows/panels = `medium` (12dp), buttons = `small` (8dp), dialogs = `large` (16dp), chips/banners = `extra_small` (4dp). Implemented in `hud::shape` and applied in `apply_style`, `md3_frame`, `md3_frame_dialog`. egui 0.36 names this field `corner_radius` (not `rounding`) and the type `CornerRadius` (not `Rounding`).
 
 
 ---
@@ -209,18 +209,27 @@ The theme lives in `phcat/src/hud.rs`:
 - `mod m3` - colour role tokens (§2).
 - `mod shape` - shape scale + `shape::r()` helper (§4).
 - `mod type_scale` - `FontId` constructors per §3 role.
-- `apply_style(ctx)` - builds `egui::Style`/`Visuals`/`WidgetVisuals` from the tokens and calls `ctx.set_style`. Called once per frame from `ui_system` (cheap; egui dedupes).
+- `apply_style(ctx)` - builds `egui::Style`/`Visuals`/`WidgetVisuals` from the tokens and calls `ctx.set_global_style`. Called once per frame from `ui_system` (cheap; egui dedupes).
 - `md3_frame(ctx, opacity)` - panel frame: `surface_container`, 12dp, shadow `[0,2] blur 8`.
 - `md3_frame_dialog(ctx, opacity)` - dialog frame: `surface_container_lowest` @ 92%, 16dp, shadow `[0,4] blur 12`.
 
-### egui 0.31 API notes (verified, these differ from older examples)
+### egui 0.36 API notes (verified 2026-11-30, these differ from older examples)
 
-- `WidgetVisuals` uses `rounding: Rounding`, **not** `corner_radius: CornerRadius`.
-- `Rounding::same(f32)`; `CornerRadius` does not exist at the crate root in 0.31.
+- `WidgetVisuals` uses `corner_radius: CornerRadius` (u8), **not** `rounding: Rounding` (f32).
+- `CornerRadius::same(u8)`; `Rounding` does not exist at the crate root in 0.36.
+- `Visuals.window_corner_radius` (not `window_rounding`).
 - `Style::text_styles` is a `BTreeMap<TextStyle, FontId>`; insert with `s.text_styles.insert(...)`.
 - `FontId::proportional(size)` for the whole type scale.
 - `egui::Window::open(&mut bool)` controls visibility; the window's own x button writes it back.
 - `ctx.set_pixels_per_point(scale)` must be called when DPI scale changes, or text is blurry.
+- `Context::global_style()` / `set_global_style()` (not `style()` / `set_style()`).
+- `Context::egui_is_using_pointer()` (not `is_using_pointer()`).
+- `Context::is_pointer_over_egui()` (not `is_pointer_over_area()`).
+- `Context::egui_wants_keyboard_input()` (not `wants_keyboard_input()`).
+- `Context::content_rect()` (not `screen_rect()`).
+- `Frame::corner_radius()` (not `.rounding()`); `Frame::NONE` (not `Frame::none()`).
+- `Margin::symmetric(i8, i8)`; `Shadow { offset: [i8; 2], blur: u8, spread: u8, color }`.
+- `EventWriter::write()` (not `.send()`); `Query::single()` / `single_mut()` (not `get_single()` / `get_single_mut()`).
 
 
 ---
