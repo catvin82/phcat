@@ -62,7 +62,7 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
         .inner_margin(Margin::symmetric(16.0, 10.0))
 }
 
-/// Top bar: floating centered window with title, date, round, and actions.
+/// Top bar: floating window with title, date, round, and actions.
 pub fn top_bar(
     ctx: &egui::Context,
     world: &crate::WorldState,
@@ -71,7 +71,7 @@ pub fn top_bar(
     opacity: f32,
 ) {
     egui::Window::new("PHCAT")
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
+        .default_pos([400.0, 12.0])
         .resizable(false)
         .collapsible(false)
         .frame(md3_frame(ctx, opacity))
@@ -120,7 +120,7 @@ pub fn settings_window(
     }
     flags.settings = false;
     egui::Window::new("Settings")
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_pos([300.0, 200.0])
         .resizable(false)
         .collapsible(false)
         .frame(
@@ -159,7 +159,7 @@ pub fn settings_window(
 /// Polities panel (top-left).
 pub fn polities_panel(ctx: &egui::Context, world: &WorldRes, opacity: f32) {
     egui::Window::new("Polities")
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
+        .default_pos([12.0, 48.0])
         .resizable(true)
         .min_width(180.0)
         .frame(md3_frame(ctx, opacity))
@@ -189,7 +189,7 @@ pub fn selected_state_panel(
     opacity: f32,
 ) {
     egui::Window::new("Selected State")
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
+        .default_pos([12.0, 500.0])
         .resizable(true)
         .min_width(180.0)
         .frame(md3_frame(ctx, opacity))
@@ -227,7 +227,7 @@ pub fn selected_region_panel(
     opacity: f32,
 ) {
     egui::Window::new("Selected Region (debug)")
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -220.0))
+        .default_pos([12.0, 300.0])
         .resizable(true)
         .min_width(180.0)
         .frame(md3_frame(ctx, opacity))
@@ -269,7 +269,7 @@ pub fn event_log_panel(
     opacity: f32,
 ) {
     egui::Window::new("Event Log")
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
+        .default_pos([900.0, 48.0])
         .resizable(true)
         .default_width(420.0)
         .frame(md3_frame(ctx, opacity))
