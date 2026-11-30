@@ -164,7 +164,8 @@ fn main() {
                 advance_turn_system,
                 save_load_system,
                 region_overlay_visibility_system,
-            ),
+            )
+                .chain(),
         )
         .run();
 }
