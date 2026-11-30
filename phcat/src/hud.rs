@@ -84,7 +84,7 @@ pub mod type_scale {
 pub fn apply_style(ctx: &egui::Context) {
     use bevy_egui::egui::style::WidgetVisuals;
 
-    let mut s = (*ctx.style()).clone();
+    let mut s = (*ctx.global_style()).clone();
 
     // §6: 4dp grid.
     s.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -135,7 +135,7 @@ pub fn apply_style(ctx: &egui::Context) {
     s.visuals.widgets.active = mk(m3::PRIMARY_CONTAINER, m3::PRIMARY, shape::SMALL, 2.0);
     s.visuals.widgets.open = mk(m3::SURFACE_CONTAINER_HIGH, m3::OUTLINE, shape::SMALL, 0.0);
 
-    ctx.set_style(s);
+    ctx.set_global_style(s);
 }
 
 /// A window frame with MD3 surface + border + shadow.
@@ -147,7 +147,7 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
     // §2 transparency policy: surface containers carry alpha, text/borders
     // never do. Default to 88% when a caller has no opinion.
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-    egui::Frame::window(&ctx.style())
+    egui::Frame::window(&ctx.global_style())
         .fill(Color32::from_rgba_premultiplied(
             m3::SURFACE_CONTAINER.r(),
             m3::SURFACE_CONTAINER.g(),
@@ -170,7 +170,7 @@ fn md3_frame(ctx: &egui::Context, opacity: f32) -> egui::Frame {
 /// ordinary panels in the elevation hierarchy (§5).
 fn md3_frame_dialog(ctx: &egui::Context, opacity: f32) -> egui::Frame {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-    egui::Frame::window(&ctx.style())
+    egui::Frame::window(&ctx.global_style())
         .fill(Color32::from_rgba_premultiplied(
             m3::SURFACE_LOWEST.r(),
             m3::SURFACE_LOWEST.g(),

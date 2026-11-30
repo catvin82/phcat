@@ -302,7 +302,7 @@ fn camera_pan_zoom_system(
         Ok(ctx) => ctx,
         Err(_) => return,
     };
-    let over_ui = ctx.is_using_pointer() || ctx.is_pointer_over_area();
+    let over_ui = ctx.egui_is_using_pointer() || ctx.is_pointer_over_egui();
 
     // Drain the queue either way, or a later frame replays stale scroll.
     let events: Vec<bevy::input::mouse::MouseWheel> = scroll_ev.read().cloned().collect();
@@ -314,7 +314,7 @@ fn camera_pan_zoom_system(
     }
 
     // Keyboard panning must not fire while typing in a text field.
-    let typing = ctx.wants_keyboard_input();
+    let typing = ctx.egui_wants_keyboard_input();
     let pan_speed = 60.0 * scale;
     if !typing {
         if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
@@ -359,8 +359,8 @@ fn drag_pan_system(
         for _ in motion_ev.read() {}
         return;
     }
-    // `is_using_pointer` is true while egui is actively dragging something.
-    if contexts.ctx_mut().map(|ctx| ctx.is_using_pointer()).unwrap_or(false) {
+    // `egui_is_using_pointer` is true while egui is actively dragging something.
+    if contexts.ctx_mut().map(|ctx| ctx.egui_is_using_pointer()).unwrap_or(false) {
         for _ in motion_ev.read() {}
         return;
     }
@@ -390,7 +390,7 @@ fn click_select_system(
         return;
     }
     // Either condition means egui consumed this click.
-    if contexts.ctx_mut().map(|ctx| ctx.is_using_pointer() || ctx.is_pointer_over_area()).unwrap_or(false) {
+    if contexts.ctx_mut().map(|ctx| ctx.egui_is_using_pointer() || ctx.is_pointer_over_egui()).unwrap_or(false) {
         return;
     }
     let win = match windows.single() {
