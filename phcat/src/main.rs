@@ -182,8 +182,8 @@ fn main() {
             Update,
             (
                 ui_system.in_set(UiSystemSet),
-                label_system.in_set(LabelSystemSet),
-                debug_overlay_system.in_set(DebugOverlaySystemSet),
+                label_system.in_set(LabelSystemSet).after(EguiPreUpdateSet::BeginPass),
+                debug_overlay_system.in_set(DebugOverlaySystemSet).after(EguiPreUpdateSet::BeginPass),
                 advance_turn_system.in_set(AdvanceTurnSystemSet),
                 save_load_system.in_set(SaveLoadSystemSet),
                 region_overlay_visibility_system.in_set(RegionOverlayVisibilitySystemSet),
