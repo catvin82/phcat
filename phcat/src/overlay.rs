@@ -25,7 +25,7 @@ fn build_overlay(states: &StateRes) -> Image {
         bevy::render::render_resource::TextureDimension::D2,
         vec![0u8; (TEX_W * TEX_H * 4) as usize],
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::default(),
     );
 
     let s = &states.0;
@@ -45,7 +45,7 @@ fn build_overlay(states: &StateRes) -> Image {
         }
     }
 
-    let data = &mut img.data;
+    let data = img.data.as_mut().unwrap();
 
     // Fill each map pixel's block with the state tint.
     for my in 0..map_h {
@@ -153,7 +153,7 @@ fn build_region_overlay(states: &StateRes) -> Image {
         bevy::render::render_resource::TextureDimension::D2,
         vec![0u8; (TEX_W * TEX_H * 4) as usize],
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::render::render_asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::default(),
     );
     let s = &states.0;
     let map_w = s.rmap_w;
@@ -169,7 +169,7 @@ fn build_region_overlay(states: &StateRes) -> Image {
             ];
         }
     }
-    let data = &mut img.data;
+    let data = img.data.as_mut().unwrap();
     // Regions are logical groupings of states — they have NO borders of their
     // own. We apply only a very faint tint (alpha ~10) so the grouping is
     // subtly visible in debug while the existing state borders (drawn by the
@@ -244,14 +244,14 @@ mod tests {
         let sr = StateRes::default();
         let img = overlay_image(&sr);
         // Top-left corner is ocean.
-        assert_eq!(img.data[3], 0, "ocean pixel not transparent");
+        assert_eq!(img.data.as_ref().unwrap()[3], 0, "ocean pixel not transparent");
     }
 
     #[test]
     fn overlay_has_tinted_land() {
         let sr = StateRes::default();
         let img = overlay_image(&sr);
-        let non_transparent = img.data.chunks_exact(4).filter(|px| px[3] > 0).count();
+        let non_transparent = img.data.as_ref().unwrap().chunks_exact(4).filter(|px| px[3] > 0).count();
         assert!(
             non_transparent > 500_000,
             "expected tinted land pixels, got {}",

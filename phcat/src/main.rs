@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin, EguiSet};
+use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin, EguiPreUpdateSet};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
     load_world, run_turn, save_world, Ai, GameEvent, PlayerAi, PlayerQueue, ToolResult, WorldState,
@@ -129,7 +129,7 @@ fn main() {
 
     App::new()
         .add_plugins(DefaultPlugins)
-        .add_plugins(EguiPlugin)
+        .add_plugins(EguiPlugin { enable_multipass_for_primary_context: false })
         .insert_resource(WorldRes(demo_world(&states.0)))
         .insert_resource(AiRes(Box::new(player_ai)))
         .insert_resource(queue)
@@ -146,7 +146,7 @@ fn main() {
         .add_systems(Startup, setup_world)
         // Camera and selection read egui's pointer state to decide whether a
         // drag/click belongs to the map or to a panel. That state is only valid
-        // *after* `EguiSet::BeginPass` (which runs in PreUpdate) and must be
+        // *after* `EguiPreUpdateSet::BeginPass` (which runs in PreUpdate) and must be
         // sampled *before* `ui_system` draws the panels for this frame.
         //
         // The order matters: `drag_pan_system` accumulates into `CameraView`,
@@ -161,7 +161,7 @@ fn main() {
                 click_select_system,
             )
                 .chain()
-                .after(EguiSet::BeginPass)
+                .after(EguiPreUpdateSet::BeginPass)
                 .before(ui_system),
         )
         .add_systems(
@@ -277,7 +277,7 @@ fn camera_pan_zoom_system(
     mut view: ResMut<CameraView>,
     mut contexts: EguiContexts,
 ) {
-    let mut cam = match camera_q.get_single_mut() {
+    let mut cam = match camera_q.single_mut() {
         Ok(t) => t,
         Err(_) => return,
     };
@@ -376,7 +376,7 @@ fn click_select_system(
     if contexts.ctx_mut().is_using_pointer() || contexts.ctx_mut().is_pointer_over_area() {
         return;
     }
-    let win = match windows.get_single() {
+    let win = match windows.single() {
         Ok(w) => w,
         Err(_) => return,
     };
@@ -418,8 +418,8 @@ fn debug_overlay_system(
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0))
         .resizable(false)
         .show(ctx, |ui| {
-            let cam = camera_q.get_single().ok();
-            let spr = sprite_q.get_single().ok();
+            let cam = camera_q.single().ok();
+            let spr = sprite_q.single().ok();
             ui.label(format!("view.scale: {:.4}", view.scale));
             ui.label(format!("view.center: {:?}", view.center));
             if let Some(c) = cam {
