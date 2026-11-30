@@ -599,7 +599,7 @@ fn label_system(
         Ok(ctx) => ctx,
         Err(_) => return,
     };
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let vp_w = screen.width();
     let vp_h = screen.height();
     let cx = view.center.x;
