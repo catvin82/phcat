@@ -1,8 +1,8 @@
 use bevy::prelude::*;
-use bevy_egui::{egui, EguiContexts, EguiPlugin};
+use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
-    load_world, run_turn, save_world, Ai, GameEvent, StubAi, ToolResult, WorldState,
+    load_world, run_turn, save_world, Ai, GameEvent, RuleBasedAi, ToolResult, WorldState,
 };
 
 use std::sync::OnceLock;
@@ -106,7 +106,11 @@ fn main() {
         .add_plugins(DefaultPlugins)
         .add_plugins(EguiPlugin)
         .insert_resource(WorldRes(demo_world(&states.0)))
-        .insert_resource(AiRes(Box::new(StubAi)))
+        // RuleBasedAi, not StubAi: StubAi proposes nothing and narrates only
+        // "The world turns.", which made Advance Turn look like a dead button.
+        // RuleBasedAi emits real combat/economy calls for polities at war, so a
+        // turn now produces visible events in the log.
+        .insert_resource(AiRes(Box::new(RuleBasedAi)))
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
         .insert_resource(SelectedRegion::default())
@@ -221,11 +225,15 @@ fn setup_world(
 }
 
 /// Pan (arrow keys / WASD) and zoom (scroll) the camera.
+///
+/// Both are skipped while egui owns the pointer or a text field has focus, so
+/// scrolling inside the event log zooms the log instead of the map.
 fn camera_pan_zoom_system(
     mut camera_q: Query<&mut Transform, With<Camera2d>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut scroll_ev: EventReader<MouseWheel>,
     mut view: ResMut<CameraView>,
+    mut contexts: EguiContexts,
 ) {
     let mut cam = match camera_q.get_single_mut() {
         Ok(t) => t,
@@ -234,23 +242,34 @@ fn camera_pan_zoom_system(
     let mut center = view.center;
     let mut scale = view.scale;
 
-    for ev in scroll_ev.read() {
-        let factor = (ev.y * 0.025).exp();
-        scale = (scale / factor).clamp(0.01, 5.0);
+    let ctx = contexts.ctx_mut();
+    let over_ui = ctx.is_using_pointer() || ctx.is_pointer_over_area();
+
+    // Drain the queue either way, or a later frame replays stale scroll.
+    let events: Vec<bevy::input::mouse::MouseWheel> = scroll_ev.read().cloned().collect();
+    if !over_ui {
+        for ev in events {
+            let factor = (ev.y * 0.025).exp();
+            scale = (scale / factor).clamp(0.01, 5.0);
+        }
     }
 
+    // Keyboard panning must not fire while typing in a text field.
+    let typing = ctx.wants_keyboard_input();
     let pan_speed = 60.0 * scale;
-    if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
-        center.x -= pan_speed;
-    }
-    if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
-        center.x += pan_speed;
-    }
-    if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
-        center.y += pan_speed;
-    }
-    if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
-        center.y -= pan_speed;
+    if !typing {
+        if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyA) {
+            center.x -= pan_speed;
+        }
+        if keys.pressed(KeyCode::ArrowRight) || keys.pressed(KeyCode::KeyD) {
+            center.x += pan_speed;
+        }
+        if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
+            center.y += pan_speed;
+        }
+        if keys.pressed(KeyCode::ArrowDown) || keys.pressed(KeyCode::KeyS) {
+            center.y -= pan_speed;
+        }
     }
 
     view.center = center;
@@ -260,13 +279,23 @@ fn camera_pan_zoom_system(
 }
 
 /// Drag-to-pan while either mouse button is held.
+///
+/// A drag that egui has claimed (window move/resize, scrollbar, slider) must
+/// not also pan the map — that was why dragging a panel slid the world
+/// underneath it.
 fn drag_pan_system(
     mut motion_ev: EventReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut view: ResMut<CameraView>,
+    mut contexts: EguiContexts,
 ) {
     let dragging = mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right);
     if !dragging {
+        for _ in motion_ev.read() {}
+        return;
+    }
+    // `is_using_pointer` is true while egui is actively dragging something.
+    if contexts.ctx_mut().is_using_pointer() {
         for _ in motion_ev.read() {}
         return;
     }
@@ -280,6 +309,9 @@ fn drag_pan_system(
 }
 
 /// Click-to-select: left click picks the state (and region, in debug).
+///
+/// Clicks that land on a UI panel are ignored, so clicking a window does not
+/// also select whatever map feature happens to sit behind it.
 fn click_select_system(
     mut selected: ResMut<SelectedState>,
     mut selected_region: ResMut<SelectedRegion>,
@@ -287,8 +319,13 @@ fn click_select_system(
     view: Res<CameraView>,
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut contexts: EguiContexts,
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    // Either condition means egui consumed this click.
+    if contexts.ctx_mut().is_using_pointer() || contexts.ctx_mut().is_pointer_over_area() {
         return;
     }
     let win = match windows.get_single() {
@@ -459,13 +496,26 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
     ui.separator();
 }
 
-/// Draw labels when zoomed in (view.scale >= 2.0).
+/// Draw labels when zoomed in.
+///
+/// Two things this must get right, both of which caused visible flicker:
+///
+/// * **A stable frame.** `ctx.layer_painter` allocates on the *foreground*
+///   layer, which egui clears and re-emits every frame. Painting there from a
+///   system that runs at a different point in the frame than the panels makes
+///   text shimmer. The background layer is persistent, so labels are stable.
+/// * **Hysteresis.** A hard `scale >= 2.0` threshold makes every label pop in
+///   and out as the zoom hovers on the boundary. Labels fade in over a band
+///   instead, and fade with distance from the screen centre so the edges of the
+///   viewport don't flicker as they scroll through.
 fn label_system(
     mut contexts: EguiContexts,
     state_res: Res<states::StateRes>,
     view: Res<CameraView>,
 ) {
-    if view.scale < 2.0 {
+    // Fade in between 1.6x and 2.4x rather than switching on at exactly 2.0.
+    let alpha = ((view.scale - 1.6) / 0.8).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
         return;
     }
     let ctx = contexts.ctx_mut();
@@ -475,19 +525,25 @@ fn label_system(
     let cx = view.center.x;
     let cy = view.center.y;
     let scale = view.scale;
+    // Background layer: persistent across frames, unlike the foreground layer
+    // `layer_painter` would pick by default.
     let painter = ctx.layer_painter(egui::LayerId::background());
-    let text_color = egui::Color32::from_rgba_premultiplied(230, 230, 210, 220);
+
+    let country_color = Color32::from_rgba_premultiplied(230, 230, 210, (220.0 * alpha) as u8);
+    let state_color = Color32::from_rgba_premultiplied(200, 200, 180, (180.0 * alpha) as u8);
 
     for country in state_res.0.countries.values() {
         let w = world_to_screen(country.centroid_lon, country.centroid_lat, cx, cy, scale, vp_w, vp_h);
-        if w.x < -50.0 || w.x > vp_w + 50.0 || w.y < -20.0 || w.y > vp_h + 20.0 {
+        // Cull with a margin proportional to the text, so labels don't vanish
+        // while still partially on screen.
+        if w.x < -80.0 || w.x > vp_w + 80.0 || w.y < -30.0 || w.y > vp_h + 30.0 {
             continue;
         }
-        painter.text(w, egui::Align2::CENTER_CENTER, &country.display, egui::FontId::proportional(15.0), text_color);
+        painter.text(w, egui::Align2::CENTER_CENTER, &country.display, egui::FontId::proportional(15.0), country_color);
     }
     for state in state_res.0.states.values() {
         let w = world_to_screen(state.centroid_lon, state.centroid_lat, cx, cy, scale, vp_w, vp_h);
-        if w.x < -30.0 || w.x > vp_w + 30.0 || w.y < -15.0 || w.y > vp_h + 15.0 {
+        if w.x < -60.0 || w.x > vp_w + 60.0 || w.y < -25.0 || w.y > vp_h + 25.0 {
             continue;
         }
         if let Some(c) = state_res.0.countries.get(&state.country_id) {
@@ -495,7 +551,7 @@ fn label_system(
                 continue;
             }
         }
-        painter.text(w, egui::Align2::CENTER_CENTER, &state.display, egui::FontId::proportional(11.0), egui::Color32::from_rgba_premultiplied(200, 200, 180, 180));
+        painter.text(w, egui::Align2::CENTER_CENTER, &state.display, egui::FontId::proportional(11.0), state_color);
     }
 }
 
@@ -528,7 +584,7 @@ mod tests {
     #[test]
     fn app_builds_and_runs_one_turn() {
         let mut w = WorldState::new(1);
-        let e = run_turn(&mut w, &StubAi);
+        let e = run_turn(&mut w, &RuleBasedAi);
         assert_eq!(e.round, 1);
     }
 

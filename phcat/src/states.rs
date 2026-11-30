@@ -89,6 +89,148 @@ fn slugify(s: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
+/// A hand-picked palette of fills that stay distinguishable at small sizes.
+///
+/// Greedy graph coloring only guarantees *different* colors for neighbours, not
+/// *pleasant* ones; feeding it a palette of evenly spaced hues (which is what
+/// the old golden-angle code effectively did) produces muddy greens and
+/// near-identical blues. These are spread across hue **and** lightness so
+/// adjacent countries read as clearly different at a glance.
+const COUNTRY_PALETTE: [[f32; 3]; 14] = [
+    [0.86, 0.33, 0.36], // red
+    [0.29, 0.55, 0.87], // blue
+    [0.95, 0.68, 0.25], // amber
+    [0.36, 0.72, 0.45], // green
+    [0.72, 0.45, 0.85], // violet
+    [0.90, 0.52, 0.28], // orange
+    [0.35, 0.78, 0.78], // teal
+    [0.82, 0.42, 0.62], // pink
+    [0.60, 0.68, 0.30], // olive
+    [0.45, 0.48, 0.62], // slate
+    [0.78, 0.80, 0.42], // yellow-green
+    [0.55, 0.40, 0.30], // brown
+    [0.40, 0.62, 0.55], // sea green
+    [0.68, 0.55, 0.72], // mauve
+];
+
+/// Spatial hash cell size, in degrees, for border detection.
+///
+/// Natural Earth 10m borders share identical vertices, so rounding to 0.01°
+/// (~1 km) makes shared points land in the same cell without merging distinct
+/// borders that merely pass close to each other.
+const BORDER_CELL: f32 = 0.01;
+
+/// Build a country adjacency graph from shared border vertices.
+///
+/// Two countries are neighbours when any of their ring vertices falls in the
+/// same spatial-hash cell. This is what makes proper map coloring possible:
+/// without an adjacency graph, "colour so neighbours differ" is not expressible.
+fn build_adjacency(polys: &[CountryPoly]) -> Vec<Vec<usize>> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (idx, poly) in polys.iter().enumerate() {
+        for ring in &poly.rings {
+            for (lon, lat) in ring {
+                let key = (
+                    (lon / BORDER_CELL).round() as i32,
+                    (lat / BORDER_CELL).round() as i32,
+                );
+                cells.entry(key).or_default().push(idx);
+            }
+        }
+    }
+
+    let mut adj: Vec<HashSet<usize>> = vec![HashSet::new(); polys.len()];
+    for members in cells.values() {
+        // A cell shared by k countries makes all k mutually adjacent.
+        for i in 0..members.len() {
+            for j in (i + 1)..members.len() {
+                let (a, b) = (members[i], members[j]);
+                if a != b {
+                    adj[a].insert(b);
+                    adj[b].insert(a);
+                }
+            }
+        }
+    }
+
+    adj.into_iter()
+        .map(|s| s.into_iter().collect())
+        .collect()
+}
+
+/// Greedy (Welsh–Powell) graph coloring.
+///
+/// Countries are coloured highest-degree first, each taking the lowest-indexed
+/// palette colour no neighbour already has. Returns a palette index per country.
+///
+/// This is a heuristic, not a minimum coloring: with 14 colours and a planar
+/// graph the four-colour theorem guarantees a 4-colouring exists, but greedy
+/// needs more. Fourteen is comfortably above what greedy needs in practice for
+/// real borders, and the fallback below guarantees termination regardless.
+fn greedy_color(adj: &[Vec<usize>], palette_len: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..adj.len()).collect();
+    // Highest degree first, ties broken by index for determinism.
+    order.sort_by(|a, b| adj[*b].len().cmp(&adj[*a].len()).then(a.cmp(b)));
+
+    let mut colors: Vec<Option<usize>> = vec![None; adj.len()];
+    for node in order {
+        let mut taken: Vec<bool> = vec![false; palette_len];
+        for &nbr in &adj[node] {
+            if let Some(c) = colors[nbr] {
+                taken[c] = true;
+            }
+        }
+        // Lowest free colour; if the palette is exhausted, reuse 0 rather than
+        // panicking — a repeated colour on a rare high-degree node is better
+        // than no map at all.
+        let pick = taken.iter().position(|t| !t).unwrap_or(0);
+        colors[node] = Some(pick);
+    }
+    colors.into_iter().map(|c| c.unwrap_or(0)).collect()
+}
+
+/// Hue in degrees for a palette entry, used to vary state fills.
+fn palette_hue(rgb: [f32; 3]) -> f32 {
+    let [r, g, b] = rgb;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d < 1e-6 {
+        return 0.0;
+    }
+    let h = if max == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    h.rem_euclid(360.0)
+}
+
+/// Colour for one state inside a country.
+///
+/// States of the same country are adjacent to each other, so they need to be
+/// told apart too. Two things do that here, and both matter:
+///
+/// * **Hue** advances by the golden angle per state, so consecutive states are
+///   never near-identical in hue.
+/// * **Lightness alternates** on a 3-step cycle, so even when two states land on
+///   similar hues they differ in brightness — the cue that survives at low zoom
+///   where hue is hard to judge.
+fn state_color(base_hue: f32, sub_idx: usize) -> [f32; 3] {
+    let hue = (base_hue + sub_idx as f32 * 137.508) % 360.0;
+    // Cycle 0.94 / 0.78 / 0.86 so neighbours rarely share a value.
+    let value = match sub_idx % 3 {
+        0 => 0.94,
+        1 => 0.78,
+        _ => 0.86,
+    };
+    hsv_to_rgb(hue, 0.52, value)
+}
+
 fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     let c = v * s;
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
@@ -274,17 +416,24 @@ pub fn build_states_impl(debug: bool) -> States {
             .push(p);
     }
 
-    const GOLDEN_ANGLE: f32 = 137.508;
     let mut states: HashMap<String, State> = HashMap::new();
     let mut countries: HashMap<String, Country> = HashMap::new();
     let mut state_list: Vec<String> = Vec::new();
+
+    // Colour countries so no two sharing a border get the same fill.
+    //
+    // The old code assigned hue by index (`idx * golden_angle`), which cannot
+    // see borders at all — neighbours landed on similar hues by accident. Now
+    // the border graph drives a greedy coloring over a fixed palette.
+    let adjacency = build_adjacency(&polys);
+    let country_palette_idx = greedy_color(&adjacency, COUNTRY_PALETTE.len());
 
     // For each country, build its states (subdivisions).
     for (idx, poly) in polys.iter().enumerate() {
         let country_slug = slugify(&poly.name);
         let country_id = format!("country_{}", country_slug);
-        let country_hue = (idx as f32 * GOLDEN_ANGLE) % 360.0;
-        let country_color = hsv_to_rgb(country_hue, 0.55, 0.85);
+        let country_color = COUNTRY_PALETTE[country_palette_idx[idx]];
+        let country_hue = palette_hue(country_color);
 
         // Find this country's subdivisions by ISO3 code.
         let adm1_map = places_by_iso3.get(&poly.iso_a3);
@@ -363,9 +512,9 @@ pub fn build_states_impl(debug: bool) -> States {
                 let cnt = members.len() as f32;
                 let clon = members.iter().map(|p| p.lon).sum::<f32>() / cnt;
                 let clat = members.iter().map(|p| p.lat).sum::<f32>() / cnt;
-                // Slight hue jitter per subdivision.
-                let jitter = (sub_idx as f32 * 7.0) % 30.0 - 15.0;
-                let color = hsv_to_rgb((country_hue + jitter) % 360.0, 0.45, 0.8);
+                // Neighbouring states must be tellable apart: golden-angle hue
+                // plus an alternating lightness cycle (see `state_color`).
+                let color = state_color(country_hue, sub_idx);
 
                 let display = if seed.pop as f32 > pop as f32 * 0.5 {
                     seed.name_en.clone()
@@ -717,9 +866,11 @@ pub fn build_states_impl(debug: bool) -> States {
                 .map(|&i| states[&cstate_ids[i]].centroid_lon).sum::<f32>() / cnt;
             let clat = members.iter()
                 .map(|&i| states[&cstate_ids[i]].centroid_lat).sum::<f32>() / cnt;
-            let jitter = (g as f32 * 11.0) % 40.0 - 20.0;
-            let base_hue = (c.color[0].atan2(c.color[2]).to_degrees() + jitter).rem_euclid(360.0);
-            let color = hsv_to_rgb(base_hue, 0.5, 0.8);
+            // Regions of one country adjoin each other, so they get the same
+            // treatment as states: golden-angle hue off the country hue plus a
+            // lightness cycle. Deriving hue via `atan2` on the RGB (the old
+            // approach) was both obscure and wrong for palette colours.
+            let color = state_color(palette_hue(c.color), g);
             // Region name: "<Direction> <Country>" for multi-region countries;
             // just "<Country>" for single-region countries (no direction).
             let display = if rc == 1 {
@@ -1015,5 +1166,95 @@ mod tests {
                 "state {} belongs to {} regions", st,
                 state_to_region.get(st.as_str()).copied().unwrap_or(0));
         }
+    }
+
+    // ---- Coloring ----
+
+    #[test]
+    fn greedy_color_gives_neighbours_different_colors() {
+        // A 4-cycle: 0-1-2-3-0. Greedy must not repeat a colour on an edge.
+        let adj = vec![vec![1, 3], vec![0, 2], vec![1, 3], vec![0, 2]];
+        let colors = greedy_color(&adj, COUNTRY_PALETTE.len());
+        for node in 0..adj.len() {
+            for &nbr in &adj[node] {
+                assert_ne!(
+                    colors[node], colors[nbr],
+                    "adjacent nodes {node} and {nbr} share colour {}",
+                    colors[node]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn greedy_color_is_deterministic() {
+        // Same graph, same colours: the map must not change between runs.
+        let adj = vec![vec![1, 2, 3], vec![0, 2], vec![0, 1, 3], vec![0, 2]];
+        assert_eq!(greedy_color(&adj, 14), greedy_color(&adj, 14));
+    }
+
+    #[test]
+    fn greedy_color_terminates_when_palette_is_exhausted() {
+        // A node with more neighbours than colours must still get *a* colour
+        // rather than panicking — a repeated colour beats no map at all.
+        let adj = vec![vec![1, 2, 3], vec![0], vec![0], vec![0]];
+        let colors = greedy_color(&adj, 2);
+        assert_eq!(colors.len(), 4);
+        assert!(colors.iter().all(|c| *c < 2));
+    }
+
+    #[test]
+    fn state_colors_of_one_country_are_distinguishable() {
+        // Consecutive states must not be near-identical: golden-angle hue plus
+        // an alternating lightness cycle.
+        let base = 210.0;
+        let a = state_color(base, 0);
+        let b = state_color(base, 1);
+        let c = state_color(base, 2);
+        assert_ne!(a, b, "states 0 and 1 are identical");
+        assert_ne!(b, c, "states 1 and 2 are identical");
+        assert_ne!(a, c, "states 0 and 2 are identical");
+    }
+
+    #[test]
+    fn palette_colors_are_all_distinct() {
+        // A palette with duplicates would defeat the whole coloring pass.
+        for i in 0..COUNTRY_PALETTE.len() {
+            for j in (i + 1)..COUNTRY_PALETTE.len() {
+                assert_ne!(
+                    COUNTRY_PALETTE[i], COUNTRY_PALETTE[j],
+                    "palette entries {i} and {j} are identical"
+                );
+            }
+        }
+    }
+
+    /// End-to-end on the real map: no two countries that share a border may
+    /// end up with the same fill. This is the property the whole adjacency +
+    /// greedy-coloring pass exists to guarantee.
+    #[test]
+    fn real_map_neighbours_never_share_a_color() {
+        let s = build_states();
+        let polys = load_country_polys();
+        let adj = build_adjacency(&polys);
+        let colors = greedy_color(&adj, COUNTRY_PALETTE.len());
+
+        // Guard against a vacuous pass: if the graph had no edges the test
+        // would trivially succeed without proving anything.
+        let edges: usize = adj.iter().map(|n| n.len()).sum();
+        assert!(edges > 100, "adjacency graph looks empty: {edges} edges");
+
+        for (node, nbrs) in adj.iter().enumerate() {
+            for &nbr in nbrs {
+                assert_ne!(
+                    colors[node], colors[nbr],
+                    "countries {node} and {nbr} share a border but also colour {}",
+                    colors[node]
+                );
+            }
+        }
+
+        // And the map must still be fully coloured.
+        assert_eq!(colors.len(), s.countries.len());
     }
 }
