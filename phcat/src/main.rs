@@ -225,16 +225,19 @@ fn setup_world(
 
     commands.spawn(Camera2d);
 
-    // Land sprite at z=0.
-    commands.spawn((
-        Sprite {
-            image: handle,
-            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
-            color: Color::WHITE,
-            ..Default::default()
-        },
-        Transform::from_xyz(0.0, 0.0, 0.0),
-    ));
+    // Land sprite at z=0 — tiled horizontally for infinite strip.
+    for offset in [-1, 0, 1] {
+        let x_offset = offset as f32 * worldmap::TEX_W as f32;
+        commands.spawn((
+            Sprite {
+                image: handle.clone(),
+                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
+                color: Color::WHITE,
+                ..Default::default()
+            },
+            Transform::from_xyz(x_offset, 0.0, 0.0),
+        ));
+    }
 
     // Raster overlay sprite at z=1.0.
     commands.spawn((
@@ -303,6 +306,7 @@ fn camera_pan_zoom_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut scroll_ev: MessageReader<MouseWheel>,
     mut view: ResMut<CameraView>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut contexts: EguiContexts,
 ) {
     let mut cam = match camera_q.single_mut() {
@@ -323,7 +327,7 @@ fn camera_pan_zoom_system(
     if !over_ui {
         for ev in events {
             let factor = (ev.y * 0.025).exp();
-            scale = (scale / factor).clamp(0.01, 5.0);
+            scale = scale / factor;
         }
     }
 
@@ -344,6 +348,17 @@ fn camera_pan_zoom_system(
             center.y -= pan_speed;
         }
     }
+
+    // Clamp scale: min 0.01, max so map fills screen height.
+    // Map texture height = 2048 world units. At max zoom out, visible height = screen_h * scale.
+    // We want map_height (2048) = screen_h * scale_max => scale_max = 2048 / screen_h.
+    let min_scale = 0.01;
+    let max_scale = if let Ok(window) = windows.single() {
+        (worldmap::TEX_H as f32 / window.height()).max(0.01)
+    } else {
+        5.0
+    };
+    scale = scale.clamp(min_scale, max_scale);
 
     view.center = center;
     view.scale = scale;
