@@ -1,5 +1,7 @@
 use bevy::prelude::*;
-use bevy_egui::{egui, egui::Color32, EguiContexts, EguiPlugin, EguiPreUpdateSet};
+use bevy_egui::{
+    egui, egui::Color32, EguiContexts, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass,
+};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
     load_world, run_turn, save_world, Ai, GameEvent, PlayerAi, PlayerQueue, ToolResult, WorldState,
@@ -158,10 +160,8 @@ fn main() {
         .insert_resource(states)
         .add_message::<AdvanceTurn>()
         .add_systems(Startup, setup_world)
-        // Camera and selection read egui's pointer state to decide whether a
-        // drag/click belongs to the map or to a panel. That state is only valid
-        // *after* `EguiPreUpdateSet::BeginPass` (which runs in PreUpdate) and must be
-        // sampled *before* `ui_system` draws the panels for this frame.
+        // Input sampling reads egui's pointer state to decide whether a
+        // drag/click/scroll belongs to the map or to a panel.
         //
         // The order matters: `drag_pan_system` accumulates into `CameraView`,
         // then `camera_pan_zoom_system` is the single writer of the camera
@@ -175,18 +175,32 @@ fn main() {
                 click_select_system,
             )
                 .chain()
-                .after(EguiPreUpdateSet::BeginPass)
-                .before(UiSystemSet),
+                .after(EguiPreUpdateSet::BeginPass),
         )
+        // All egui *drawing* must live in `EguiPrimaryContextPass`, not `Update`.
+        //
+        // bevy_egui 0.35+ runs egui in multi-pass mode: `begin_pass` happens in
+        // PreUpdate and `end_pass` in PostUpdate, and a pass may be discarded and
+        // re-run. Drawing from bare `Update` breaks that contract — on the first
+        // frame the context has no fonts yet, which is the
+        // "No fonts available until first call to Context::run()" panic.
+        .add_systems(
+            EguiPrimaryContextPass,
+            (
+                ui_system.in_set(UiSystemSet),
+                label_system.in_set(LabelSystemSet),
+                debug_overlay_system.in_set(DebugOverlaySystemSet),
+            )
+                .chain(),
+        )
+        // Non-egui game logic stays in Update.
         .add_systems(
             Update,
             (
-                ui_system.in_set(UiSystemSet),
-                label_system.in_set(LabelSystemSet).after(EguiPreUpdateSet::BeginPass),
-                debug_overlay_system.in_set(DebugOverlaySystemSet).after(EguiPreUpdateSet::BeginPass),
                 advance_turn_system.in_set(AdvanceTurnSystemSet),
                 save_load_system.in_set(SaveLoadSystemSet),
-                region_overlay_visibility_system.in_set(RegionOverlayVisibilitySystemSet),
+                region_overlay_visibility_system
+                    .in_set(RegionOverlayVisibilitySystemSet),
             )
                 .chain(),
         )
