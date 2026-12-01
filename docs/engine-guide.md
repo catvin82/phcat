@@ -1,6 +1,6 @@
 # phcat Engine Guide — what we learned
 
-Compiled from five engine-versoions and six agent-work sessions (phcat-game-logic, phcat-core-engine, phcat-bevy-upgrade). Everything here is verified against `HEAD` at commit `5d8fba8`.
+Compiled from five engine-versoions and six agent-work sessions (phcat-game-logic, phcat-core-engine, phcat-bevy-upgrade). Everything here is verified against `HEAD` at commit `b5289ac`.
 
 ## Repository layout
 
