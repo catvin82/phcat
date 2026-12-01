@@ -185,6 +185,7 @@ pub struct LlmAi {
     provider: LlmProvider,
     cached_narrative: Mutex<String>,
     cached_framing: Mutex<Option<EventFraming>>,
+    last_raw_response: Mutex<Option<String>>,
 }
 
 impl LlmAi {
@@ -193,6 +194,7 @@ impl LlmAi {
             provider,
             cached_narrative: Mutex::new(String::new()),
             cached_framing: Mutex::new(None),
+            last_raw_response: Mutex::new(None),
         }
     }
 
@@ -217,8 +219,16 @@ impl LlmAi {
         let resp = req
             .send_json(body)
             .map_err(|e| format!("request failed: {e}"))?;
-        let json: serde_json::Value = resp
-            .into_json()
+        let raw_text = resp
+            .into_string()
+            .map_err(|e| format!("failed to read response body: {e}"))?;
+        
+        // Store raw response for debugging
+        if let Ok(mut r) = self.last_raw_response.lock() {
+            *r = Some(raw_text.clone());
+        }
+        
+        let json: serde_json::Value = serde_json::from_str(&raw_text)
             .map_err(|e| format!("bad response JSON: {e}"))?;
         json.get("choices")
             .and_then(|c| c.get(0))
@@ -273,6 +283,14 @@ impl Ai for LlmAi {
             .lock()
             .ok()
             .and_then(|f| f.clone())
+    }
+}
+
+impl LlmAi {
+    /// Returns the raw response from the last LLM call, if any.
+    /// Useful for debugging what the model actually returned.
+    pub fn last_raw_response(&self) -> Option<String> {
+        self.last_raw_response.lock().ok().and_then(|r| r.clone())
     }
 }
 

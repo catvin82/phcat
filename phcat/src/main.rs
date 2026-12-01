@@ -17,6 +17,13 @@ fn is_debug() -> bool {
     *DEBUG_ENABLED.get_or_init(|| std::env::args().any(|a| a == "--debug"))
 }
 
+/// True when `--debug-ai` was passed on the CLI.
+fn is_debug_ai() -> bool {
+    *DEBUG_AI_ENABLED.get_or_init(|| std::env::args().any(|a| a == "--debug-ai"))
+}
+
+static DEBUG_AI_ENABLED: OnceLock<bool> = OnceLock::new();
+
 /// System sets for ordering UI-related systems in 0.17.
 #[derive(SystemSet, Clone, Hash, Debug, Eq, PartialEq)]
 struct UiSystemSet;
@@ -864,6 +871,13 @@ fn advance_turn_system(
 ) {
     for _ in advance_events.read() {
         let _event: GameEvent = run_turn(&mut world_res.0, &*ai_res.0);
+        
+        // Debug AI: log the raw response
+        if is_debug_ai() {
+            if let Some(raw) = ai_res.0.last_raw_response() {
+                debug_log!("=== LLM RAW RESPONSE ===\n{}\n=== END ===", raw);
+            }
+        }
     }
 }
 

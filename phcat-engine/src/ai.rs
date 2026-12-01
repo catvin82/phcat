@@ -14,6 +14,11 @@ pub trait Ai: Send + Sync {
     fn framing(&self) -> Option<crate::turn::EventFraming> {
         None
     }
+    /// Optional raw response from the last LLM call (for debugging).
+    /// `None` for AIs that don't use an LLM.
+    fn last_raw_response(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Player-driven AI: replays tool calls the player queued from the HUD.
