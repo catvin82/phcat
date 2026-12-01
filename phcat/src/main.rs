@@ -424,14 +424,17 @@ struct MapTile {
 /// per layer.
 const TILE_RADIUS: i32 = 1;
 
-/// Slide the map layers in whole `TEX_W` steps, mirroring alternate tiles.
+/// Slide the map layers in whole `TEX_W` steps.
 ///
-/// Each layer keeps `2*TILE_RADIUS+1` copies. The camera's tile index is
-/// `round(cam_x / TEX_W)`; copy *i* sits at `(base + i) * TEX_W` and is
-/// mirrored when that absolute index is odd. Because the content is
-/// reflected rather than repeated, crossing a seam is seamless in both
-/// directions — and the camera itself is never wrapped, so there is no
-/// floating-point knife-edge to flicker on.
+/// Each layer keeps `2*TILE_RADIUS+1` copies, all facing the same way. This is
+/// seamless *without* mirroring because an equirectangular map is naturally
+/// periodic: lon −180 and lon +180 are the same meridian, so the right edge of
+/// one tile continues into the left edge of the next. Mirroring alternate tiles
+/// (an earlier approach) was seamless too, but it flipped the world's
+/// direction every tile, which read as the map changing orientation.
+///
+/// The camera itself is never wrapped, so there is no floating-point
+/// knife-edge to flicker on.
 ///
 /// Runs after `camera_pan_zoom_system` so it reads the final camera position.
 fn map_tile_snap_system(
@@ -448,9 +451,8 @@ fn map_tile_snap_system(
     for (mut transform, tile) in tiles.iter_mut() {
         let index = base + tile.offset;
         transform.translation.x = index as f32 * period;
-        // Mirror odd tiles. Negative x scale reflects the geometry (and its
-        // texture) about the tile centre, which is what makes the seam match.
-        transform.scale.x = if index.rem_euclid(2) == 1 { -1.0 } else { 1.0 };
+        // Always face the same direction: the map is periodic, not mirrored.
+        transform.scale.x = 1.0;
     }
 }
 
@@ -747,15 +749,16 @@ fn label_system(
     let state_color = Color32::from_rgba_premultiplied(200, 200, 180, (180.0 * alpha) as u8);
     let city_color = Color32::from_rgba_premultiplied(235, 225, 200, (200.0 * city_alpha) as u8);
 
-    // Draw one label, reflected into every visible tile it lands in.
+    // Draw one label into every visible tile it lands in.
     //
-    // `lon` is mirrored for odd tiles (lon -> -lon) because the tile itself is
-    // reflected; without that the text would slide off its region.
+    // Each tile is a copy of the world offset by `index * TEX_W`, so a label's
+    // screen position must include that offset — without it every label would
+    // be pinned to tile 0's coordinates and appear frozen while the map
+    // scrolls underneath.
     let draw = |lon: f32, lat: f32, text: &str, size: f32, color: Color32| {
         for &tile in &tiles {
-            let mirrored = tile.rem_euclid(2) == 1;
-            let tile_lon = if mirrored { -lon } else { lon };
-            let w = world_to_screen(tile_lon, lat, cx, cy, scale, vp_w, vp_h);
+            let tile_offset = tile as f32 * period;
+            let w = world_to_screen_offset(lon, lat, cx, cy, scale, vp_w, vp_h, tile_offset);
             if w.x < -80.0 || w.x > vp_w + 80.0 || w.y < -30.0 || w.y > vp_h + 30.0 {
                 continue;
             }
@@ -813,8 +816,21 @@ fn label_system(
     }
 }
 
-fn world_to_screen(lon: f32, lat: f32, cx: f32, cy: f32, scale: f32, vp_w: f32, vp_h: f32) -> egui::Pos2 {
-    let wx = lon * (worldmap::TEX_W as f32 / 360.0);
+
+/// As [`world_to_screen`], but for a copy of the map shifted by `tile_offset`
+/// world units. The map repeats every `TEX_W`, so tile *n* is the same world
+/// drawn `n * TEX_W` further along.
+fn world_to_screen_offset(
+    lon: f32,
+    lat: f32,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    vp_w: f32,
+    vp_h: f32,
+    tile_offset: f32,
+) -> egui::Pos2 {
+    let wx = lon * (worldmap::TEX_W as f32 / 360.0) + tile_offset;
     let wy = lat * (worldmap::TEX_H as f32 / 180.0);
     let sx = (wx - cx) / scale + vp_w * 0.5;
     let sy = -(wy - cy) / scale + vp_h * 0.5;
