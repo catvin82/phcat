@@ -172,6 +172,7 @@ fn main() {
             (
                 drag_pan_system,
                 camera_pan_zoom_system,
+                map_tile_snap_system,
                 click_select_system,
             )
                 .chain()
@@ -225,7 +226,7 @@ fn setup_world(
 
     commands.spawn(Camera2d);
 
-    // Land sprite at z=0 — single sprite.
+    // Land sprite at z=0 — single sprite, repeated endlessly by map_tile_snap_system.
     commands.spawn((
         Sprite {
             image: handle,
@@ -234,6 +235,7 @@ fn setup_world(
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 0.0),
+        MapTile,
     ));
 
     // Raster overlay sprite at z=1.0.
@@ -245,6 +247,7 @@ fn setup_world(
             ..Default::default()
         },
         Transform::from_xyz(0.0, 0.0, 1.0),
+        MapTile,
     ));
 
     // Region overlay sprite at z=2.0.
@@ -264,6 +267,7 @@ fn setup_world(
             },
             Transform::from_xyz(0.0, 0.0, 2.0),
             RegionOverlay,
+            MapTile,
         ));
     }
 
@@ -276,6 +280,7 @@ fn setup_world(
             Mesh2d(handle),
             MeshMaterial2d(mat_handle),
             Transform::from_xyz(0.0, 0.0, 1.5),
+            MapTile,
         ));
     }
 
@@ -288,6 +293,7 @@ fn setup_world(
             Mesh2d(handle),
             MeshMaterial2d(mat_handle),
             Transform::from_xyz(0.0, 0.0, 3.0),
+            MapTile,
         ));
     }
 
@@ -346,37 +352,79 @@ fn camera_pan_zoom_system(
         }
     }
 
-    // Clamp scale: min 0.01, max so map fills screen height.
-    // Map texture height = 2048 world units. At max zoom out, visible height = screen_h * scale.
-    // We want map_height (2048) = screen_h * scale_max => scale_max = 2048 / screen_h.
-    let min_scale = 0.01;
-    let max_scale = if let Ok(window) = windows.single() {
-        (worldmap::TEX_H as f32 / window.height()).max(0.01)
-    } else {
-        5.0
+    // Clamp scale so the map always covers the viewport.
+    //
+    // Two constraints, and BOTH matter:
+    //   - vertically:   map is TEX_H tall, so scale <= TEX_H / screen_h
+    //   - horizontally: the map repeats every TEX_W, and a single tile must
+    //     cover the screen width, so scale <= TEX_W / screen_w
+    // Without the horizontal bound an ultrawide window at max zoom-out would
+    // see past the edge of the tile and show the gray background.
+    let (win_w, win_h) = match windows.single() {
+        Ok(window) => (window.width(), window.height()),
+        Err(_) => (1920.0, 1080.0),
     };
+    let min_scale = 0.01;
+    let max_scale = ((worldmap::TEX_H as f32 / win_h)
+        .min(worldmap::TEX_W as f32 / win_w))
+        .max(min_scale);
     scale = scale.clamp(min_scale, max_scale);
 
     // Clamp Y so the gray void above/below is never visible.
     // Visible half-height in world units = screen_h * scale / 2.
     // Map spans y in [-TEX_H/2, +TEX_H/2].
-    let half_screen_h = if let Ok(window) = windows.single() {
-        window.height() * scale / 2.0
-    } else {
-        f32::MAX
-    };
+    let half_screen_h = win_h * scale / 2.0;
     let max_y = (worldmap::TEX_H as f32 / 2.0 - half_screen_h).max(0.0);
     center.y = center.y.clamp(-max_y, max_y);
 
-    // Wrap X so the camera never leaves the map horizontally (infinite scroll illusion).
-    // Map spans x in [-TEX_W/2, +TEX_W/2]. Wrap center.x into that range.
-    let map_w = worldmap::TEX_W as f32;
-    center.x = center.x.rem_euclid(map_w) - map_w / 2.0;
+    // X is deliberately NOT wrapped or clamped.
+    //
+    // Wrapping camera.x with rem_euclid() teleported the camera to the far
+    // end of the map at the seam; because the wrap boundary is a floating
+    // point knife-edge, the camera flipped between the two ends on alternate
+    // frames — that was the "flickering between two map states". Endless
+    // horizontal scroll instead comes from `map_tile_snap_system`, which
+    // slides the map layers in whole TEX_W steps so the repetition is
+    // invisible.
 
     view.center = center;
     view.scale = scale;
     cam.translation = Vec3::new(center.x, center.y, 1.0);
     cam.scale = Vec3::new(scale, scale, 1.0);
+}
+
+/// Marks a map layer that repeats horizontally as the camera scrolls.
+///
+/// The map is an endless strip: its content repeats every `TEX_W` world
+/// units. Rather than spawning extra copies, every layer carries this marker
+/// and `map_tile_snap_system` slides it in whole-tile steps, which is
+/// invisible because the content is periodic.
+#[derive(Component)]
+struct MapTile;
+
+/// Slide the map layers in whole `TEX_W` steps so the strip never ends.
+///
+/// Each layer snaps to the tile boundary nearest the camera. Because the map
+/// repeats with period `TEX_W`, the snap is imperceptible — but it means the
+/// camera can scroll forever in either direction while exactly one tile's
+/// worth of geometry stays on screen.
+///
+/// This runs after `camera_pan_zoom_system` so it reads the final camera
+/// position for the frame.
+fn map_tile_snap_system(
+    camera_q: Query<&Transform, With<Camera2d>>,
+    mut tiles: Query<&mut Transform, (With<MapTile>, Without<Camera2d>)>,
+) {
+    let cam_x = match camera_q.single() {
+        Ok(t) => t.translation.x,
+        Err(_) => return,
+    };
+    let period = worldmap::TEX_W as f32;
+    let snapped = (cam_x / period).round() * period;
+    for mut transform in tiles.iter_mut() {
+        // Preserve each layer's own y/z; only x is snapped.
+        transform.translation.x = snapped;
+    }
 }
 
 /// Drag-to-pan while either mouse button is held.
