@@ -8,6 +8,12 @@ use std::collections::HashMap;
 pub trait Ai: Send + Sync {
     fn propose(&self, world: &WorldState) -> Vec<ToolCall>;
     fn narrate(&self, world: &WorldState, results: &[ToolResult]) -> String;
+    /// Optional structured framing the model returned with its turn (ongoing
+    /// tensions, player opportunities, risk factors). `None` for AIs that do
+    /// not produce framing; `run_turn` falls back to empty framing.
+    fn framing(&self) -> Option<crate::turn::EventFraming> {
+        None
+    }
 }
 
 /// Player-driven AI: replays tool calls the player queued from the HUD.
@@ -179,6 +185,28 @@ impl Ai for RuleBasedAi {
     }
 }
 
+/// Scripted AI — a deterministic, offline stand-in for a real LLM.
+///
+/// It reuses `RuleBasedAi`'s relation scan so the whole pipeline
+/// (propose → validate → resolve → narrate) is exercisable with no model
+/// server. Determinism is the point: the same world always yields the same
+/// calls, which makes it a stable unit-test substrate for the LLM layer.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedAi;
+
+impl Ai for ScriptedAi {
+    fn propose(&self, world: &WorldState) -> Vec<ToolCall> {
+        RuleBasedAi.propose(world)
+    }
+    fn narrate(&self, _world: &WorldState, results: &[ToolResult]) -> String {
+        if results.is_empty() {
+            "An uneventful turn passes.".to_string()
+        } else {
+            format!("Turn resolved {} events.", results.len())
+        }
+    }
+}
+
 /// Run one turn: call AI for proposals, enforce tool-call limits, resolve each call,
 /// collect results, call AI for narrative, create GameEvent, append to log, increment round.
 pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
@@ -246,8 +274,15 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
     // Update RNG state
     world.rng_state = rng.state();
 
-    // Get narrative from AI
+    // Get narrative and framing from AI
     let narrative = ai.narrate(world, &results);
+    let framing = ai
+        .framing()
+        .unwrap_or(crate::turn::EventFraming {
+            ongoing_tensions: String::new(),
+            player_opportunities: String::new(),
+            risk_factors: String::new(),
+        });
 
     // Build GameEvent
     let event = crate::turn::GameEvent {
@@ -255,11 +290,7 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
         round: world.round + 1,
         narrative,
         results,
-        framing: crate::turn::EventFraming {
-            ongoing_tensions: String::new(),
-            player_opportunities: String::new(),
-            risk_factors: String::new(),
-        },
+        framing,
     };
 
     // Push to log and increment round
@@ -530,6 +561,27 @@ mod tests {
         assert_eq!(q.len(), 2);
         q.clear();
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn scripted_ai_is_deterministic_and_resolves() {
+        let mut w = player_world();
+        w.relations.push(Relation {
+            a: PolityId("polity_player".into()),
+            b: PolityId("x".into()),
+            score: -50,
+        });
+        w.regions.push(Region {
+            id: crate::ids::RegionId("r".into()),
+            owner: Some(PolityId("polity_player".into())),
+            terrain: Terrain::Plains,
+            population: 1000,
+            fortification: 0,
+        });
+        let e1 = run_turn(&mut w.clone(), &ScriptedAi);
+        let e2 = run_turn(&mut w, &ScriptedAi);
+        assert_eq!(e1.results.len(), e2.results.len());
+        assert!(!e1.results.is_empty());
     }
 
     #[test]

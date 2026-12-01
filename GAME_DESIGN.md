@@ -51,9 +51,11 @@ stale; update it when a milestone lands.
 
 ### Not done
 
-- **No LLM provider.** The app hardcodes `StubAi`. There is no HTTP client,
-  prompt builder, response parser, retry ladder, or difficulty scaling, so
-  Layer 1 exists only as the `Ai` trait.
+- **LLM provider (Layer 1) landed.** `LlmAi` drives turns over an
+  OpenAI-compatible endpoint (prompt builder, response parser with
+  snake_case↔PascalCase mapping, 3-attempt retry ladder, rule-based fallback),
+  selectable via `--ai=llm`. `ScriptedAi` is a deterministic offline stand-in.
+  The live endpoint test is user-run on Windows.
 - **Layer 2 AI detail** does not exist. The rule-based renderer works; an LLM
   detail response would replace only the narrative step, not the data
   extraction.

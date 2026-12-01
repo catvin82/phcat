@@ -1,4 +1,4 @@
-//! Persistent configuration (appearance for now).
+//! Persistent configuration (appearance + AI).
 //!
 //! Config is stored as JSON at `phcat_config.json` next to the executable.
 //! Loaded at startup by `StateRes`/main; saved when the user changes a
@@ -27,9 +27,37 @@ impl Default for Appearance {
     }
 }
 
+/// AI configuration: which `Ai` impl to use and its parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    /// One of: "player", "llm", "scripted", "rule".
+    pub mode: String,
+    /// Base URL for OpenAI-compatible endpoint (used when mode="llm").
+    pub base_url: String,
+    /// Model name (used when mode="llm").
+    pub model: String,
+    /// API key (used when mode="llm").
+    pub api_key: String,
+    /// Request timeout in seconds (used when mode="llm").
+    pub timeout_secs: u64,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            mode: "player".to_string(),
+            base_url: "http://127.0.0.1:1234/v1".to_string(),
+            model: "local-model".to_string(),
+            api_key: String::new(),
+            timeout_secs: 30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     pub appearance: Appearance,
+    pub ai: AiConfig,
 }
 
 impl Config {
@@ -50,5 +78,16 @@ impl Config {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(&p, s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_config_defaults_to_player() {
+        let c = Config::default();
+        assert_eq!(c.ai.mode, "player");
     }
 }
