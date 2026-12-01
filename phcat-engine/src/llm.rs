@@ -5,6 +5,8 @@
 //! unit-testable without Bevy or a network, which is why it lives in the
 //! engine rather than the app.
 
+use crate::tools::{ToolCall, ToolKind};
+use crate::turn::EventFraming;
 use crate::world::WorldState;
 
 /// Connection + model config for an OpenAI-compatible chat endpoint.
@@ -48,6 +50,132 @@ pub fn build_prompt(world: &WorldState) -> (String, String) {
     (system, user)
 }
 
+/// A parsed model turn: the narrative, the proposed tool calls, and framing.
+#[derive(Debug, Clone)]
+pub struct ParsedTurn {
+    pub narrative: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub framing: EventFraming,
+}
+
+/// Parse a model's text response into a [`ParsedTurn`].
+///
+/// Tolerates ```json fences and surrounding prose (takes the first `{..}`
+/// span), and maps the design's snake_case tool names (`resolve_combat`) onto
+/// the engine's PascalCase [`ToolKind`] (`ResolveCombat`). An unknown tool name
+/// or unparseable JSON is an `Err` the retry ladder acts on.
+pub fn parse_response(text: &str) -> Result<ParsedTurn, String> {
+    let json = extract_json_object(text)?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&json).map_err(|e| format!("invalid JSON: {e}"))?;
+
+    let narrative = raw
+        .get("narrative")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let mut tool_calls = Vec::new();
+    if let Some(arr) = raw.get("tool_calls").and_then(|v| v.as_array()) {
+        for item in arr {
+            let name = item
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "tool call missing `tool`".to_string())?;
+            let tool = tool_kind_from_name(name)?;
+            let context = item
+                .get("context")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            tool_calls.push(ToolCall {
+                tool,
+                context,
+                description,
+            });
+        }
+    }
+
+    let framing = raw.get("event_framing").map(|f| EventFraming {
+        ongoing_tensions: f
+            .get("ongoing_tensions")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        player_opportunities: f
+            .get("player_opportunities")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        risk_factors: f
+            .get("risk_factors")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    });
+
+    Ok(ParsedTurn {
+        narrative,
+        tool_calls,
+        framing: framing.unwrap_or(EventFraming {
+            ongoing_tensions: String::new(),
+            player_opportunities: String::new(),
+            risk_factors: String::new(),
+        }),
+    })
+}
+
+/// Pull the first top-level `{...}` span out of `text`, ignoring ``` fences and
+/// any prose around it. Returns `Err` if there is no brace-delimited span.
+fn extract_json_object(text: &str) -> Result<String, String> {
+    let start = text
+        .find('{')
+        .ok_or_else(|| "no JSON object in response".to_string())?;
+    let end = text.rfind('}').ok_or_else(|| "unterminated JSON object".to_string())?;
+    if end <= start {
+        return Err("empty JSON object".to_string());
+    }
+    Ok(text[start..=end].to_string())
+}
+
+/// Map a model tool name (snake_case per the design, but tolerant of the
+/// engine's PascalCase) to a [`ToolKind`].
+fn tool_kind_from_name(name: &str) -> Result<ToolKind, String> {
+    let normalized: String = name
+        .chars()
+        .filter(|c| *c != '_')
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let kind = match normalized.as_str() {
+        "resolvecombat" => ToolKind::ResolveCombat,
+        "resolvediplomacy" => ToolKind::ResolveDiplomacy,
+        "resolveeconomy" => ToolKind::ResolveEconomy,
+        "resolvepopulation" => ToolKind::ResolvePopulation,
+        "resolvetechnology" => ToolKind::ResolveTechnology,
+        "resolverebellion" => ToolKind::ResolveRebellion,
+        "resolvesuccession" => ToolKind::ResolveSuccession,
+        "resolvereform" => ToolKind::ResolveReform,
+        "resolvescandal" => ToolKind::ResolveScandal,
+        "resolvepoliticalcrisis" => ToolKind::ResolvePoliticalCrisis,
+        "resolvecoupattempt" => ToolKind::ResolveCoupAttempt,
+        "resolvealliance" => ToolKind::ResolveAlliance,
+        "resolvetrade" => ToolKind::ResolveTrade,
+        "resolvetradeflow" => ToolKind::ResolveTradeFlow,
+        "resolvemigration" => ToolKind::ResolveMigration,
+        "resolveinnovation" => ToolKind::ResolveInnovation,
+        "createnewtechnology" => ToolKind::CreateNewTechnology,
+        "createcustomname" => ToolKind::CreateCustomName,
+        "renamepolitytemporary" => ToolKind::RenamePolityTemporary,
+        "resolvemilitaryposture" => ToolKind::ResolveMilitaryPosture,
+        _ => return Err(format!("unknown tool: {name}")),
+    };
+    Ok(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +197,34 @@ mod tests {
         assert!(system.contains("resolve_diplomacy"));
         assert!(system.contains("resolve_rebellion"));
         assert!(system.contains("create_custom_name"));
+    }
+
+    #[test]
+    fn parser_maps_snake_case_and_strips_fences() {
+        let raw = "```json\n{\"narrative\":\"hi\",\"tool_calls\":[{\"tool\":\"resolve_combat\",\"context\":{\"attacker\":\"a\"},\"description\":\"d\"}],\"event_framing\":{}}\n```";
+        let t = parse_response(raw).unwrap();
+        assert_eq!(t.tool_calls[0].tool, ToolKind::ResolveCombat);
+        assert_eq!(t.narrative, "hi");
+    }
+
+    #[test]
+    fn parser_tolerates_prose_around_json() {
+        let raw = "Sure! Here is the turn:\n{\"narrative\":\"x\",\"tool_calls\":[],\"event_framing\":{}}\nDone.";
+        let t = parse_response(raw).unwrap();
+        assert_eq!(t.narrative, "x");
+        assert!(t.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn parser_rejects_unknown_tool() {
+        let raw = "{\"narrative\":\"x\",\"tool_calls\":[{\"tool\":\"resolve_warp_drive\",\"context\":{}}]}";
+        assert!(parse_response(raw).is_err());
+    }
+
+    #[test]
+    fn parser_accepts_pascal_case_tool_names() {
+        let raw = "{\"narrative\":\"x\",\"tool_calls\":[{\"tool\":\"ResolveCombat\",\"context\":{}}]}";
+        let t = parse_response(raw).unwrap();
+        assert_eq!(t.tool_calls[0].tool, ToolKind::ResolveCombat);
     }
 }
