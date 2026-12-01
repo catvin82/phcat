@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod detail;
 pub mod ids;
+pub mod llm;
 pub mod resolve;
 pub mod rng;
 pub mod save;
