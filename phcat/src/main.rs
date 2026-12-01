@@ -173,6 +173,7 @@ fn main() {
                 drag_pan_system,
                 camera_pan_zoom_system,
                 map_tile_snap_system,
+                map_tile_snap_system,
                 click_select_system,
             )
                 .chain()
@@ -226,29 +227,35 @@ fn setup_world(
 
     commands.spawn(Camera2d);
 
-    // Land sprite at z=0 — single sprite, repeated endlessly by map_tile_snap_system.
-    commands.spawn((
-        Sprite {
-            image: handle,
-            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
-            color: Color::WHITE,
-            ..Default::default()
-        },
-        Transform::from_xyz(0.0, 0.0, 0.0),
-        MapTile,
-    ));
+    // Land sprite at z=0 — a strip of mirror-tiled copies that
+    // `map_tile_snap_system` slides and flips as the camera moves, so the
+    // map has no visible edge in either direction.
+    for offset in -TILE_RADIUS..=TILE_RADIUS {
+        commands.spawn((
+            Sprite {
+                image: handle.clone(),
+                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
+                color: Color::WHITE,
+                ..Default::default()
+            },
+            Transform::from_xyz(offset as f32 * worldmap::TEX_W as f32, 0.0, 0.0),
+            MapTile { offset },
+        ));
+    }
 
     // Raster overlay sprite at z=1.0.
-    commands.spawn((
-        Sprite {
-            image: overlay_handle,
-            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
-            color: Color::WHITE,
-            ..Default::default()
-        },
-        Transform::from_xyz(0.0, 0.0, 1.0),
-        MapTile,
-    ));
+    for offset in -TILE_RADIUS..=TILE_RADIUS {
+        commands.spawn((
+            Sprite {
+                image: overlay_handle.clone(),
+                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
+                color: Color::WHITE,
+                ..Default::default()
+            },
+            Transform::from_xyz(offset as f32 * worldmap::TEX_W as f32, 0.0, 1.0),
+            MapTile { offset },
+        ));
+    }
 
     // Region overlay sprite at z=2.0.
     //
@@ -256,45 +263,50 @@ fn setup_world(
     // uses it), but *shown* per the `show_regions` config toggle. It used to be
     // gated on `--debug` alone, which made the Settings checkbox decorative.
     if is_debug() {
-        let region_img = overlay::region_overlay_image(&state_res).clone();
-        let region_handle = images.add(region_img);
-        commands.spawn((
-            Sprite {
-                image: region_handle,
-                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
-                color: Color::WHITE,
-                ..Default::default()
-            },
-            Transform::from_xyz(0.0, 0.0, 2.0),
-            RegionOverlay,
-            MapTile,
-        ));
+        let region_handle = images.add(overlay::region_overlay_image(&state_res).clone());
+        for offset in -TILE_RADIUS..=TILE_RADIUS {
+            commands.spawn((
+                Sprite {
+                    image: region_handle.clone(),
+                    custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
+                    color: Color::WHITE,
+                    ..Default::default()
+                },
+                Transform::from_xyz(offset as f32 * worldmap::TEX_W as f32, 0.0, 2.0),
+                RegionOverlay,
+                MapTile { offset },
+            ));
+        }
     }
 
     // Vector fill mesh at z=1.5 (crisp state colors when zoomed).
     {
         let mesh = vector_borders::build_fill_mesh(&state_res);
         let handle = meshes.add(mesh);
-        let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
-        commands.spawn((
-            Mesh2d(handle),
-            MeshMaterial2d(mat_handle),
-            Transform::from_xyz(0.0, 0.0, 1.5),
-            MapTile,
-        ));
+        for offset in -TILE_RADIUS..=TILE_RADIUS {
+            let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
+            commands.spawn((
+                Mesh2d(handle.clone()),
+                MeshMaterial2d(mat_handle),
+                Transform::from_xyz(offset as f32 * worldmap::TEX_W as f32, 0.0, 1.5),
+                MapTile { offset },
+            ));
+        }
     }
 
     // Vector border mesh at z=3.0 (crisp borders at any zoom).
     {
         let mesh = vector_borders::build_border_mesh(&state_res);
         let handle = meshes.add(mesh);
-        let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
-        commands.spawn((
-            Mesh2d(handle),
-            MeshMaterial2d(mat_handle),
-            Transform::from_xyz(0.0, 0.0, 3.0),
-            MapTile,
-        ));
+        for offset in -TILE_RADIUS..=TILE_RADIUS {
+            let mat_handle = materials.add(ColorMaterial::from(Color::WHITE));
+            commands.spawn((
+                Mesh2d(handle.clone()),
+                MeshMaterial2d(mat_handle),
+                Transform::from_xyz(offset as f32 * worldmap::TEX_W as f32, 0.0, 3.0),
+                MapTile { offset },
+            ));
+        }
     }
 
     debug_log!("setup_world: camera + sprites spawned");
@@ -395,35 +407,50 @@ fn camera_pan_zoom_system(
 
 /// Marks a map layer that repeats horizontally as the camera scrolls.
 ///
-/// The map is an endless strip: its content repeats every `TEX_W` world
-/// units. Rather than spawning extra copies, every layer carries this marker
-/// and `map_tile_snap_system` slides it in whole-tile steps, which is
-/// invisible because the content is periodic.
+/// The map is an endless strip built from mirror-tiled copies: tile *n* is
+/// flipped when *n* is odd. Because a mirrored tile's edge pixels are the
+// same as its neighbour's, the seam is invisible — the world reads as one
+/// continuous strip rather than a hard reset every `TEX_W` units.
 #[derive(Component)]
-struct MapTile;
+struct MapTile {
+    /// This tile's index relative to the camera's current tile.
+    offset: i32,
+}
 
-/// Slide the map layers in whole `TEX_W` steps so the strip never ends.
+/// How many tiles each layer keeps alive either side of the camera.
 ///
-/// Each layer snaps to the tile boundary nearest the camera. Because the map
-/// repeats with period `TEX_W`, the snap is imperceptible — but it means the
-/// camera can scroll forever in either direction while exactly one tile's
-/// worth of geometry stays on screen.
+/// One tile spans `TEX_W` world units; the widest view (max zoom-out on a
+/// 4K window) is under two tiles across, so ±1 is ample and costs 3 sprites
+/// per layer.
+const TILE_RADIUS: i32 = 1;
+
+/// Slide the map layers in whole `TEX_W` steps, mirroring alternate tiles.
 ///
-/// This runs after `camera_pan_zoom_system` so it reads the final camera
-/// position for the frame.
+/// Each layer keeps `2*TILE_RADIUS+1` copies. The camera's tile index is
+/// `round(cam_x / TEX_W)`; copy *i* sits at `(base + i) * TEX_W` and is
+/// mirrored when that absolute index is odd. Because the content is
+/// reflected rather than repeated, crossing a seam is seamless in both
+/// directions — and the camera itself is never wrapped, so there is no
+/// floating-point knife-edge to flicker on.
+///
+/// Runs after `camera_pan_zoom_system` so it reads the final camera position.
 fn map_tile_snap_system(
     camera_q: Query<&Transform, With<Camera2d>>,
-    mut tiles: Query<&mut Transform, (With<MapTile>, Without<Camera2d>)>,
+    mut tiles: Query<(&mut Transform, &MapTile), Without<Camera2d>>,
 ) {
     let cam_x = match camera_q.single() {
         Ok(t) => t.translation.x,
         Err(_) => return,
     };
     let period = worldmap::TEX_W as f32;
-    let snapped = (cam_x / period).round() * period;
-    for mut transform in tiles.iter_mut() {
-        // Preserve each layer's own y/z; only x is snapped.
-        transform.translation.x = snapped;
+    let base = (cam_x / period).round() as i32;
+
+    for (mut transform, tile) in tiles.iter_mut() {
+        let index = base + tile.offset;
+        transform.translation.x = index as f32 * period;
+        // Mirror odd tiles. Negative x scale reflects the geometry (and its
+        // texture) about the tile centre, which is what makes the seam match.
+        transform.scale.x = if index.rem_euclid(2) == 1 { -1.0 } else { 1.0 };
     }
 }
 
@@ -665,7 +692,7 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
 
 /// Draw labels when zoomed in.
 ///
-/// Two things this must get right, both of which caused visible flicker:
+/// Three things this must get right:
 ///
 /// * **A stable frame.** `ctx.layer_painter` allocates on the *foreground*
 ///   layer, which egui clears and re-emits every frame. Painting there from a
@@ -673,16 +700,25 @@ fn render_result_detail(ui: &mut egui::Ui, result: &ToolResult) {
 ///   text shimmer. The background layer is persistent, so labels are stable.
 /// * **Hysteresis.** A hard `scale >= 2.0` threshold makes every label pop in
 ///   and out as the zoom hovers on the boundary. Labels fade in over a band
-///   instead, and fade with distance from the screen centre so the edges of the
-///   viewport don't flicker as they scroll through.
+///   instead.
+/// * **Mirrored tiles.** The map is mirror-tiled, so a label's screen position
+///   depends on which tile it lands in. Each label is drawn once per visible
+///   tile, reflected when that tile is odd — otherwise labels would drift off
+///   their regions as you scroll.
+///
+/// City labels are a separate, much higher zoom band: the populated-places
+/// dataset has ~7,300 entries, so drawing them at country zoom would be both
+/// unreadable and slow. They fade in from 4.0x.
 fn label_system(
     mut contexts: EguiContexts,
     state_res: Res<states::StateRes>,
     view: Res<CameraView>,
 ) {
-    // Fade in between 1.6x and 2.4x rather than switching on at exactly 2.0.
+    // Country/state labels: fade in between 1.6x and 2.4x.
     let alpha = ((view.scale - 1.6) / 0.8).clamp(0.0, 1.0);
-    if alpha <= 0.0 {
+    // City labels: a much higher band, since there are ~7,300 of them.
+    let city_alpha = ((view.scale - 4.0) / 1.5).clamp(0.0, 1.0);
+    if alpha <= 0.0 && city_alpha <= 0.0 {
         return;
     }
     let ctx = match contexts.ctx_mut() {
@@ -699,29 +735,81 @@ fn label_system(
     // `layer_painter` would pick by default.
     let painter = ctx.layer_painter(egui::LayerId::background());
 
+    // Which tiles are currently visible. The camera sits in tile
+    // `round(cx / TEX_W)`; ±TILE_RADIUS covers the viewport at max zoom-out.
+    let period = worldmap::TEX_W as f32;
+    let base_tile = (cx / period).round() as i32;
+    let tiles: Vec<i32> = (-TILE_RADIUS..=TILE_RADIUS)
+        .map(|o| base_tile + o)
+        .collect();
+
     let country_color = Color32::from_rgba_premultiplied(230, 230, 210, (220.0 * alpha) as u8);
     let state_color = Color32::from_rgba_premultiplied(200, 200, 180, (180.0 * alpha) as u8);
+    let city_color = Color32::from_rgba_premultiplied(235, 225, 200, (200.0 * city_alpha) as u8);
 
-    for country in state_res.0.countries.values() {
-        let w = world_to_screen(country.centroid_lon, country.centroid_lat, cx, cy, scale, vp_w, vp_h);
-        // Cull with a margin proportional to the text, so labels don't vanish
-        // while still partially on screen.
-        if w.x < -80.0 || w.x > vp_w + 80.0 || w.y < -30.0 || w.y > vp_h + 30.0 {
-            continue;
-        }
-        painter.text(w, egui::Align2::CENTER_CENTER, &country.display, egui::FontId::proportional(15.0), country_color);
-    }
-    for state in state_res.0.states.values() {
-        let w = world_to_screen(state.centroid_lon, state.centroid_lat, cx, cy, scale, vp_w, vp_h);
-        if w.x < -60.0 || w.x > vp_w + 60.0 || w.y < -25.0 || w.y > vp_h + 25.0 {
-            continue;
-        }
-        if let Some(c) = state_res.0.countries.get(&state.country_id) {
-            if state.display == c.display {
+    // Draw one label, reflected into every visible tile it lands in.
+    //
+    // `lon` is mirrored for odd tiles (lon -> -lon) because the tile itself is
+    // reflected; without that the text would slide off its region.
+    let draw = |lon: f32, lat: f32, text: &str, size: f32, color: Color32| {
+        for &tile in &tiles {
+            let mirrored = tile.rem_euclid(2) == 1;
+            let tile_lon = if mirrored { -lon } else { lon };
+            let w = world_to_screen(tile_lon, lat, cx, cy, scale, vp_w, vp_h);
+            if w.x < -80.0 || w.x > vp_w + 80.0 || w.y < -30.0 || w.y > vp_h + 30.0 {
                 continue;
             }
+            painter.text(
+                w,
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(size),
+                color,
+            );
         }
-        painter.text(w, egui::Align2::CENTER_CENTER, &state.display, egui::FontId::proportional(11.0), state_color);
+    };
+
+    if alpha > 0.0 {
+        for country in state_res.0.countries.values() {
+            draw(
+                country.centroid_lon,
+                country.centroid_lat,
+                &country.display,
+                15.0,
+                country_color,
+            );
+        }
+        for state in state_res.0.states.values() {
+            if let Some(c) = state_res.0.countries.get(&state.country_id) {
+                if state.display == c.display {
+                    continue;
+                }
+            }
+            draw(
+                state.centroid_lon,
+                state.centroid_lat,
+                &state.display,
+                11.0,
+                state_color,
+            );
+        }
+    }
+
+    // Cities: only the largest, and only when zoomed in far enough that they
+    // don't collide into an unreadable mass.
+    if city_alpha > 0.0 {
+        for state in state_res.0.states.values() {
+            if state.population < 500_000 {
+                continue;
+            }
+            draw(
+                state.centroid_lon,
+                state.centroid_lat,
+                &state.seed_name,
+                10.0,
+                city_color,
+            );
+        }
     }
 }
 
