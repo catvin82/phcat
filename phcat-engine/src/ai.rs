@@ -8,6 +8,12 @@ use std::collections::HashMap;
 pub trait Ai: Send + Sync {
     fn propose(&self, world: &WorldState) -> Vec<ToolCall>;
     fn narrate(&self, world: &WorldState, results: &[ToolResult]) -> String;
+    /// Optional structured framing the model returned with its turn (ongoing
+    /// tensions, player opportunities, risk factors). `None` for AIs that do
+    /// not produce framing; `run_turn` falls back to empty framing.
+    fn framing(&self) -> Option<crate::turn::EventFraming> {
+        None
+    }
 }
 
 /// Player-driven AI: replays tool calls the player queued from the HUD.
@@ -268,8 +274,15 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
     // Update RNG state
     world.rng_state = rng.state();
 
-    // Get narrative from AI
+    // Get narrative and framing from AI
     let narrative = ai.narrate(world, &results);
+    let framing = ai
+        .framing()
+        .unwrap_or(crate::turn::EventFraming {
+            ongoing_tensions: String::new(),
+            player_opportunities: String::new(),
+            risk_factors: String::new(),
+        });
 
     // Build GameEvent
     let event = crate::turn::GameEvent {
@@ -277,11 +290,7 @@ pub fn run_turn(world: &mut WorldState, ai: &dyn Ai) -> crate::turn::GameEvent {
         round: world.round + 1,
         narrative,
         results,
-        framing: crate::turn::EventFraming {
-            ongoing_tensions: String::new(),
-            player_opportunities: String::new(),
-            risk_factors: String::new(),
-        },
+        framing,
     };
 
     // Push to log and increment round

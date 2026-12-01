@@ -39,7 +39,7 @@ impl Default for LlmProvider {
 /// world by emitting tool calls across the full tool surface, not just combat.
 /// The user prompt is the compact world state the model reasons over.
 pub fn build_prompt(world: &WorldState) -> (String, String) {
-    let system = "You are the Game Master of a grand-strategy simulation. You fully control the world by proposing tool calls; the engine validates and resolves them deterministically. Respond with ONLY a JSON object of the form {\"narrative\": string, \"tool_calls\": [{\"tool\": string, \"context\": object, \"description\": string}], \"event_framing\": {\"ongoing_tensions\": string, \"player_opportunities\": string, \"risk_factors\": string}}. Use any of the 20 tools (resolve_combat, resolve_diplomacy, resolve_economy, resolve_population, resolve_technology, resolve_rebellion, resolve_succession, resolve_reform, resolve_scandal, resolve_political_crisis, resolve_coup_attempt, resolve_alliance, resolve_trade, resolve_trade_flow, resolve_migration, resolve_innovation, create_new_technology, create_custom_name, rename_polity_temporary, resolve_military_posture). Provide qualitative context, never exact numbers. At most 15 tool calls, at most 5 of any one tool.".to_string();
+    let system = "You are the Game Master of a grand-strategy simulation. You fully control the world by proposing tool calls; the engine validates and resolves them deterministically. Respond with ONLY a JSON object of this exact shape: {\"narrative\": string, \"tool_calls\": [{\"tool\": string, \"context\": object, \"description\": string}], \"event_framing\": {\"ongoing_tensions\": string, \"player_opportunities\": string, \"risk_factors\": string}}. Every text field you produce has a JSON return path: narrative is the turn's story, event_framing.ongoing_tensions/player_opportunities/risk_factors are the strategic outlook, and each tool call's description is a human-readable summary. Use any of the 20 tools (resolve_combat, resolve_diplomacy, resolve_economy, resolve_population, resolve_technology, resolve_rebellion, resolve_succession, resolve_reform, resolve_scandal, resolve_political_crisis, resolve_coup_attempt, resolve_alliance, resolve_trade, resolve_trade_flow, resolve_migration, resolve_innovation, create_new_technology, create_custom_name, rename_polity_temporary, resolve_military_posture). Provide qualitative context, never exact numbers. At most 15 tool calls, at most 5 of any one tool.".to_string();
 
     let world_view = serde_json::json!({
         "round": world.round,
@@ -184,6 +184,7 @@ fn tool_kind_from_name(name: &str) -> Result<ToolKind, String> {
 pub struct LlmAi {
     provider: LlmProvider,
     cached_narrative: Mutex<String>,
+    cached_framing: Mutex<Option<EventFraming>>,
 }
 
 impl LlmAi {
@@ -191,6 +192,7 @@ impl LlmAi {
         LlmAi {
             provider,
             cached_narrative: Mutex::new(String::new()),
+            cached_framing: Mutex::new(None),
         }
     }
 
@@ -239,6 +241,9 @@ impl Ai for LlmAi {
                         if let Ok(mut n) = self.cached_narrative.lock() {
                             *n = parsed.narrative.clone();
                         }
+                        if let Ok(mut f) = self.cached_framing.lock() {
+                            *f = Some(parsed.framing.clone());
+                        }
                         return parsed.tool_calls;
                     }
                     Err(e) => last_err = e,
@@ -261,6 +266,13 @@ impl Ai for LlmAi {
             return cached;
         }
         crate::ai::RuleBasedAi.narrate(_world, results)
+    }
+
+    fn framing(&self) -> Option<EventFraming> {
+        self.cached_framing
+            .lock()
+            .ok()
+            .and_then(|f| f.clone())
     }
 }
 
@@ -285,6 +297,28 @@ mod tests {
         assert!(system.contains("resolve_diplomacy"));
         assert!(system.contains("resolve_rebellion"));
         assert!(system.contains("create_custom_name"));
+    }
+
+    #[test]
+    fn prompt_declares_every_text_field_has_a_json_return_path() {
+        // Every piece of text the prompt gives the model (narrative, framing
+        // sub-fields, tool call description) must have a JSON return path.
+        let w = WorldState::new(1);
+        let (system, _) = build_prompt(&w);
+        assert!(system.contains("narrative"));
+        assert!(system.contains("ongoing_tensions"));
+        assert!(system.contains("player_opportunities"));
+        assert!(system.contains("risk_factors"));
+        assert!(system.contains("description"));
+    }
+
+    #[test]
+    fn parser_extracts_framing_fields() {
+        let raw = r#"{"narrative":"x","tool_calls":[],"event_framing":{"ongoing_tensions":"war brewing","player_opportunities":"ally with France","risk_factors":"treasury low"}}"#;
+        let t = parse_response(raw).unwrap();
+        assert_eq!(t.framing.ongoing_tensions, "war brewing");
+        assert_eq!(t.framing.player_opportunities, "ally with France");
+        assert_eq!(t.framing.risk_factors, "treasury low");
     }
 
     #[test]
