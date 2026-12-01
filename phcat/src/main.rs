@@ -4,7 +4,8 @@ use bevy_egui::{
 };
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use phcat_engine::{
-    load_world, run_turn, save_world, Ai, GameEvent, PlayerAi, PlayerQueue, ToolResult, WorldState,
+    load_world, run_turn, save_world, Ai, GameEvent, LlmAi, LlmProvider, PlayerAi, PlayerQueue,
+    RuleBasedAi, ScriptedAi, ToolResult, WorldState,
 };
 
 use std::sync::OnceLock;
@@ -135,25 +136,43 @@ fn main() {
     // the map data has to exist before any resource is inserted.
     let states = states::StateRes::default();
 
-    // PlayerAi replays whatever the player queues in the Actions panel, so
-    // Advance Turn resolves real tool calls. (StubAi proposed nothing and
-    // narrated only "The world turns.", which read as a dead button.) The
-    // queue handle is handed to the UI so it can enqueue without downcasting
-    // the boxed `dyn Ai`.
-    let player_ai = PlayerAi::new();
-    let queue = QueueRes(player_ai.queue_handle());
+    let config = config::Config::load();
+    let mode = std::env::args()
+        .find_map(|a| a.strip_prefix("--ai=").map(|s| s.to_string()))
+        .unwrap_or_else(|| config.ai.mode.clone());
+
+    // Build the selected Ai. The PlayerAi queue handle is handed to the UI so
+    // it can enqueue without downcasting the boxed `dyn Ai` resource.
+    let (ai, queue): (Box<dyn Ai>, Option<QueueRes>) = match mode.as_str() {
+        "llm" => {
+            let provider = LlmProvider {
+                base_url: config.ai.base_url.clone(),
+                model: config.ai.model.clone(),
+                api_key: config.ai.api_key.clone(),
+                timeout_secs: config.ai.timeout_secs,
+            };
+            (Box::new(LlmAi::new(provider)), None)
+        }
+        "scripted" => (Box::new(ScriptedAi), None),
+        "rule" => (Box::new(RuleBasedAi), None),
+        _ => {
+            let player_ai = PlayerAi::new();
+            let q = QueueRes(player_ai.queue_handle());
+            (Box::new(player_ai), Some(q))
+        }
+    };
 
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(EguiPlugin::default())
         .insert_resource(WorldRes(demo_world(&states.0)))
-        .insert_resource(AiRes(Box::new(player_ai)))
-        .insert_resource(queue)
+        .insert_resource(AiRes(ai))
+        .insert_resource(queue.unwrap_or_else(|| QueueRes(PlayerQueue::default())))
         .insert_resource(DraftRes::default())
         .insert_resource(SelectedEvent::default())
         .insert_resource(SelectedState::default())
         .insert_resource(SelectedRegion::default())
-        .insert_resource(ConfigRes(config::Config::load()))
+        .insert_resource(ConfigRes(config))
         .insert_resource(SaveLoadFlags::default())
         .insert_resource(SettingsOpen::default())
         .insert_resource(CameraView::default())
