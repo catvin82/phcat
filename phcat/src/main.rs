@@ -225,19 +225,16 @@ fn setup_world(
 
     commands.spawn(Camera2d);
 
-    // Land sprite at z=0 — tiled horizontally for infinite strip.
-    for offset in [-1, 0, 1] {
-        let x_offset = offset as f32 * worldmap::TEX_W as f32;
-        commands.spawn((
-            Sprite {
-                image: handle.clone(),
-                custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
-                color: Color::WHITE,
-                ..Default::default()
-            },
-            Transform::from_xyz(x_offset, 0.0, 0.0),
-        ));
-    }
+    // Land sprite at z=0 — single sprite.
+    commands.spawn((
+        Sprite {
+            image: handle,
+            custom_size: Some(Vec2::new(worldmap::TEX_W as f32, worldmap::TEX_H as f32)),
+            color: Color::WHITE,
+            ..Default::default()
+        },
+        Transform::from_xyz(0.0, 0.0, 0.0),
+    ));
 
     // Raster overlay sprite at z=1.0.
     commands.spawn((
@@ -359,6 +356,22 @@ fn camera_pan_zoom_system(
         5.0
     };
     scale = scale.clamp(min_scale, max_scale);
+
+    // Clamp Y so the gray void above/below is never visible.
+    // Visible half-height in world units = screen_h * scale / 2.
+    // Map spans y in [-TEX_H/2, +TEX_H/2].
+    let half_screen_h = if let Ok(window) = windows.single() {
+        window.height() * scale / 2.0
+    } else {
+        f32::MAX
+    };
+    let max_y = (worldmap::TEX_H as f32 / 2.0 - half_screen_h).max(0.0);
+    center.y = center.y.clamp(-max_y, max_y);
+
+    // Wrap X so the camera never leaves the map horizontally (infinite scroll illusion).
+    // Map spans x in [-TEX_W/2, +TEX_W/2]. Wrap center.x into that range.
+    let map_w = worldmap::TEX_W as f32;
+    center.x = center.x.rem_euclid(map_w) - map_w / 2.0;
 
     view.center = center;
     view.scale = scale;
