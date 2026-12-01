@@ -5,9 +5,11 @@
 //! unit-testable without Bevy or a network, which is why it lives in the
 //! engine rather than the app.
 
-use crate::tools::{ToolCall, ToolKind};
+use crate::ai::Ai;
+use crate::tools::{ToolCall, ToolKind, ToolResult};
 use crate::turn::EventFraming;
 use crate::world::WorldState;
+use std::sync::Mutex;
 
 /// Connection + model config for an OpenAI-compatible chat endpoint.
 #[derive(Debug, Clone)]
@@ -176,6 +178,92 @@ fn tool_kind_from_name(name: &str) -> Result<ToolKind, String> {
     Ok(kind)
 }
 
+/// The Game Master AI: proposes tool calls by asking an OpenAI-compatible
+/// endpoint, with a retry ladder and a rule-based fallback so a dead or
+/// misbehaving endpoint never stalls the world.
+pub struct LlmAi {
+    provider: LlmProvider,
+    cached_narrative: Mutex<String>,
+}
+
+impl LlmAi {
+    pub fn new(provider: LlmProvider) -> Self {
+        LlmAi {
+            provider,
+            cached_narrative: Mutex::new(String::new()),
+        }
+    }
+
+    /// One blocking POST to the chat endpoint; returns the assistant message
+    /// content or an error string.
+    fn call_once(&self, system: &str, user: &str) -> Result<String, String> {
+        let url = format!("{}/chat/completions", self.provider.base_url);
+        let body = serde_json::json!({
+            "model": self.provider.model,
+            "temperature": 0.7,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        });
+        let mut req = ureq::post(&url)
+            .set("Content-Type", "application/json")
+            .timeout(std::time::Duration::from_secs(self.provider.timeout_secs));
+        if !self.provider.api_key.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", self.provider.api_key));
+        }
+        let resp = req
+            .send_json(body)
+            .map_err(|e| format!("request failed: {e}"))?;
+        let json: serde_json::Value = resp
+            .into_json()
+            .map_err(|e| format!("bad response JSON: {e}"))?;
+        json.get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "no message content in response".to_string())
+    }
+}
+
+impl Ai for LlmAi {
+    fn propose(&self, world: &WorldState) -> Vec<ToolCall> {
+        let (system, user) = build_prompt(world);
+        let mut last_err = String::new();
+        for _ in 0..3 {
+            match self.call_once(&system, &user) {
+                Ok(text) => match parse_response(&text) {
+                    Ok(parsed) => {
+                        if let Ok(mut n) = self.cached_narrative.lock() {
+                            *n = parsed.narrative.clone();
+                        }
+                        return parsed.tool_calls;
+                    }
+                    Err(e) => last_err = e,
+                },
+                Err(e) => last_err = e,
+            }
+        }
+        // Final failure: fall back to the deterministic rule-based proposals.
+        let _ = last_err;
+        crate::ai::RuleBasedAi.propose(world)
+    }
+
+    fn narrate(&self, _world: &WorldState, results: &[ToolResult]) -> String {
+        let cached = self
+            .cached_narrative
+            .lock()
+            .map(|n| n.clone())
+            .unwrap_or_default();
+        if !cached.is_empty() {
+            return cached;
+        }
+        crate::ai::RuleBasedAi.narrate(_world, results)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +314,42 @@ mod tests {
         let raw = "{\"narrative\":\"x\",\"tool_calls\":[{\"tool\":\"ResolveCombat\",\"context\":{}}]}";
         let t = parse_response(raw).unwrap();
         assert_eq!(t.tool_calls[0].tool, ToolKind::ResolveCombat);
+    }
+
+    #[test]
+    fn llm_falls_back_when_endpoint_is_dead() {
+        use crate::ai::run_turn;
+        use crate::ids::PolityId;
+        use crate::world::{Polity, Region, Relation, Terrain};
+        let p = LlmProvider {
+            base_url: "http://127.0.0.1:9".into(),
+            model: "x".into(),
+            api_key: String::new(),
+            timeout_secs: 1,
+        };
+        let ai = LlmAi::new(p);
+        let mut w = WorldState::new(1);
+        w.polities.push(Polity {
+            id: PolityId("polity_player".into()),
+            name: "P".into(),
+            color: [1.0, 1.0, 1.0],
+            treasury: 1000.0,
+            tax_rate: 0.2,
+            military_strength: 1.0,
+        });
+        w.relations.push(Relation {
+            a: PolityId("polity_player".into()),
+            b: PolityId("x".into()),
+            score: -50,
+        });
+        w.regions.push(Region {
+            id: crate::ids::RegionId("r".into()),
+            owner: Some(PolityId("polity_player".into())),
+            terrain: Terrain::Plains,
+            population: 1000,
+            fortification: 0,
+        });
+        let e = run_turn(&mut w, &ai);
+        assert!(!e.results.is_empty(), "fallback should still propose");
     }
 }
