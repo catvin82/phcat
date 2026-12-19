@@ -1,6 +1,7 @@
 /target
 /phcat_save.json
 /phcat_config.json
+# phcat_config.json contains api_key in plaintext; do not commit real keys
 *Zone.Identifier
 /.agent-teams/
 /phcat_debug.log

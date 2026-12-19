@@ -11,6 +11,16 @@ use crate::turn::EventFraming;
 use crate::world::WorldState;
 use std::sync::Mutex;
 
+/// Simple debug logging for the engine, enabled via PHCAT_DEBUG env var.
+/// Mirrors the app's debug_log! macro but works in the engine crate.
+macro_rules! debug_log {
+    ($($arg:tt)*) => {
+        if std::env::var("PHCAT_DEBUG").is_ok() {
+            eprintln!("[phcat-engine] {}", format!($($arg)*));
+        }
+    };
+}
+
 /// Connection + model config for an OpenAI-compatible chat endpoint.
 #[derive(Debug, Clone)]
 pub struct LlmProvider {
@@ -66,6 +76,12 @@ pub struct ParsedTurn {
 /// span), and maps the design's snake_case tool names (`resolve_combat`) onto
 /// the engine's PascalCase [`ToolKind`] (`ResolveCombat`). An unknown tool name
 /// or unparseable JSON is an `Err` the retry ladder acts on.
+///
+/// Enforces the TOOL_SYSTEM.md limits:
+/// - At most 15 tool calls per turn
+/// - At most 5 of any one tool kind
+/// Excess calls are truncated with an error message (consistent with engine behavior
+/// in run_turn which rejects excess calls with ValidationError).
 pub fn parse_response(text: &str) -> Result<ParsedTurn, String> {
     let json = extract_json_object(text)?;
     let raw: serde_json::Value =
@@ -78,13 +94,30 @@ pub fn parse_response(text: &str) -> Result<ParsedTurn, String> {
         .to_string();
 
     let mut tool_calls = Vec::new();
+    let mut kind_counts: std::collections::HashMap<ToolKind, usize> = std::collections::HashMap::new();
+    
     if let Some(arr) = raw.get("tool_calls").and_then(|v| v.as_array()) {
         for item in arr {
+            // Enforce total limit: max 15 tool calls
+            if tool_calls.len() >= 15 {
+                debug_log!("parse_response: truncating tool_calls at 15 (limit exceeded)");
+                break;
+            }
+            
             let name = item
                 .get("tool")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "tool call missing `tool`".to_string())?;
             let tool = tool_kind_from_name(name)?;
+            
+            // Enforce per-kind limit: max 5 of any one tool
+            let count = kind_counts.entry(tool).or_insert(0);
+            if *count >= 5 {
+                debug_log!("parse_response: skipping tool {:?} (category limit 5 exceeded)", tool);
+                continue;
+            }
+            *count += 1;
+            
             let context = item
                 .get("context")
                 .cloned()
@@ -244,7 +277,7 @@ impl Ai for LlmAi {
     fn propose(&self, world: &WorldState) -> Vec<ToolCall> {
         let (system, user) = build_prompt(world);
         let mut last_err = String::new();
-        for _ in 0..3 {
+        for attempt in 0..3 {
             match self.call_once(&system, &user) {
                 Ok(text) => match parse_response(&text) {
                     Ok(parsed) => {
@@ -256,13 +289,29 @@ impl Ai for LlmAi {
                         }
                         return parsed.tool_calls;
                     }
-                    Err(e) => last_err = e,
+                    Err(e) => {
+                        // Parse error: don't retry, the model output is malformed.
+                        // Log and fall back immediately.
+                        debug_log!("LLM parse error (attempt {}): {}", attempt + 1, e);
+                        last_err = e;
+                        break;
+                    }
                 },
-                Err(e) => last_err = e,
+                Err(e) => {
+                    // Transport/request error: retry with backoff.
+                    debug_log!("LLM request error (attempt {}): {}", attempt + 1, e);
+                    last_err = e;
+                    if attempt < 2 {
+                        // Small backoff: 50ms, 100ms. Keep total blocking time reasonable
+                        // since this runs on the Bevy main thread.
+                        let backoff_ms = 50 * (attempt + 1);
+                        std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                    }
+                }
             }
         }
         // Final failure: fall back to the deterministic rule-based proposals.
-        let _ = last_err;
+        debug_log!("LLM all attempts failed, falling back to RuleBasedAi. Last error: {}", last_err);
         crate::ai::RuleBasedAi.propose(world)
     }
 
@@ -420,10 +469,11 @@ mod tests {
     }
 
     #[test]
-    fn parser_rejects_tool_call_with_wrong_context_type() {
+    fn parser_defers_tool_call_with_wrong_context_type() {
         // Context must be an object, not a string/array/number
+        // Parser accepts (defers to engine validation), but engine validation will reject
         let raw = r#"{"narrative":"x","tool_calls":[{"tool":"resolve_combat","context":"not an object"}]}"#;
-        let t = parse_response(raw).unwrap(); // Parser accepts, but engine validation will reject
+        let t = parse_response(raw).unwrap();
         assert!(t.tool_calls[0].context.is_string());
         
         let raw = r#"{"narrative":"x","tool_calls":[{"tool":"resolve_combat","context":[1,2,3]}]}"#;
@@ -436,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_rejects_extra_unknown_fields_in_tool_call() {
+    fn parser_defers_extra_unknown_fields_in_tool_call() {
         // Extra fields in tool call object should be ignored (parser lenient)
         let raw = r#"{"narrative":"x","tool_calls":[{"tool":"resolve_combat","context":{},"description":"d","extra_field":"ignored"}]}"#;
         let t = parse_response(raw).unwrap();
@@ -444,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_requires_narrative_to_be_string() {
+    fn parser_accepts_non_string_narrative() {
         let raw = r#"{"narrative":123,"tool_calls":[],"event_framing":{}}"#;
         let t = parse_response(raw).unwrap();
         // Parser coerces to string via default if not string
@@ -452,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_requires_event_framing_to_be_object() {
+    fn parser_accepts_invalid_event_framing() {
         let raw = r#"{"narrative":"x","tool_calls":[],"event_framing":"not an object"}"#;
         let t = parse_response(raw).unwrap();
         // Parser handles gracefully - framing falls back to empty
@@ -460,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_rejects_empty_tool_calls_array() {
+    fn parser_accepts_empty_tool_calls_array() {
         let raw = r#"{"narrative":"x","tool_calls":[],"event_framing":{}}"#;
         let t = parse_response(raw).unwrap();
         assert!(t.tool_calls.is_empty());
@@ -764,5 +814,87 @@ mod tests {
             let result = parse_response(&raw);
             assert!(result.is_ok(), "Failed to parse {}: {:?}", tool_name, result);
         }
+    }
+
+    // ==== Limit enforcement tests ====
+
+    #[test]
+    fn parse_response_truncates_at_15_tool_calls() {
+        // Build a response with 20 tool calls of DIFFERENT kinds - should truncate to 15
+        // (if we used the same kind, the 5-per-kind limit would apply first)
+        let kinds = [
+            "resolve_combat", "resolve_economy", "resolve_diplomacy", "resolve_population",
+            "resolve_technology", "resolve_rebellion", "resolve_succession", "resolve_reform",
+            "resolve_scandal", "resolve_political_crisis", "resolve_coup_attempt", "resolve_alliance",
+            "resolve_trade", "resolve_trade_flow", "resolve_migration", "resolve_innovation",
+            "create_new_technology", "create_custom_name", "rename_polity_temporary", "resolve_military_posture",
+        ];
+        let mut calls = Vec::new();
+        for (i, kind) in kinds.iter().enumerate().take(20) {
+            calls.push(serde_json::json!({
+                "tool": kind,
+                "context": {
+                    "polity": "p", "event": "tax_reform",
+                    "impact": "minor", "direction": "positive", "duration": "short"
+                },
+                "description": format!("{}", i)
+            }));
+        }
+        let raw = serde_json::json!({
+            "narrative": "x",
+            "tool_calls": calls,
+            "event_framing": {}
+        });
+        let t = parse_response(&raw.to_string()).unwrap();
+        assert_eq!(t.tool_calls.len(), 15, "should truncate to 15");
+    }
+
+    #[test]
+    fn parse_response_enforces_5_per_tool_kind() {
+        // Build a response with 10 resolve_combat calls - should keep only 5
+        let mut calls = Vec::new();
+        for i in 0..10 {
+            calls.push(serde_json::json!({
+                "tool": "resolve_combat",
+                "context": {
+                    "attacker": "a", "defender": "b", "region": "r",
+                    "attacker_strength": "moderate", "defender_strength": "moderate",
+                    "terrain_bonus": "none", "siege": false, "naval": false, "air_support": false
+                },
+                "description": format!("c{}", i)
+            }));
+        }
+        let raw = serde_json::json!({
+            "narrative": "x",
+            "tool_calls": calls,
+            "event_framing": {}
+        });
+        let t = parse_response(&raw.to_string()).unwrap();
+        assert_eq!(t.tool_calls.len(), 5, "should keep only 5 of same kind");
+    }
+
+    #[test]
+    fn parse_response_allows_5_of_each_kind_up_to_15_total() {
+        // 3 kinds x 5 = 15, should all pass
+        let mut calls = Vec::new();
+        for kind in ["resolve_combat", "resolve_economy", "resolve_diplomacy"] {
+            for i in 0..5 {
+                calls.push(serde_json::json!({
+                    "tool": kind,
+                    "context": {
+                        "polity": "p", "event": "tax_reform",
+                        "impact": "minor", "direction": "positive", "duration": "short"
+                    },
+                    "description": format!("{}{}", kind, i)
+                }));
+            }
+        }
+        let raw = serde_json::json!({
+            "narrative": "x",
+            "tool_calls": calls,
+            "event_framing": {}
+        });
+        let t = parse_response(&raw.to_string()).unwrap();
+        assert_eq!(t.tool_calls.len(), 15, "should allow 5 of each of 3 kinds");
     }
 }
